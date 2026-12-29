@@ -84,7 +84,7 @@ class Pantalla:
             t.add_column(ratio=1, no_wrap=True, overflow="ellipsis")
             t.add_column(justify="right", no_wrap=True, max_width=ancho // 2, overflow="ellipsis")
             for icono, color, nombre, res in list(listos)[:caben]:
-                t.add_row(Text(icono, f"bold {color}"), Text(nombre), Text(res, color))
+                t.add_row(Text(icono, f"bold {color}"), Text(nombre), res if isinstance(res, Text) else Text(res, color))
             partes.append(t if listos else Text("todavía ninguno", SUAVE))
         partes += [Text(), Text(pie, SUAVE)]
         t = Table.grid()

@@ -11,7 +11,7 @@ SALIDA:  siempre una carpeta; dentro se crea repaired/.
 
 Ctrl+C guarda el avance; al repetir el comando continua donde quedo.
 En el origen solo se lee."""
-import argparse, fcntl, hashlib, itertools, json, mmap, os, pickle, re, shutil, signal
+import argparse, fcntl, hashlib, itertools, json, mmap, os, pickle, re, shlex, shutil, signal
 import stat, statistics, subprocess, sys, threading, time
 from collections import Counter, deque
 from concurrent.futures import ThreadPoolExecutor
@@ -246,6 +246,20 @@ def plural(n):
     return f"{n} archivo{'s' if n != 1 else ''}"
 
 
+def daño(r):
+    """Trozos de 512 B que se leyeron distinto al empezar → los que siguen sin confirmar."""
+    ini = r.get("ini")
+    return f"{'?' if ini is None else ini}→{r.get('dud', 0)}"
+
+
+def errores_txt(err):
+    return "sin comprobar" if err is None else "no abre" if err >= 1000 else str(err)
+
+
+def mejorable(r):
+    return bool(r.get("dificil"))
+
+
 def peso(b):
     for u in ("B", "KB", "MB", "GB"):
         if b < 1000 or u == "GB":
@@ -407,6 +421,11 @@ class Plan:
         falta = [self.d["archivos"][r] for r in t["rels"] if r in self.d["archivos"] and not self.hecho(r)]
         return sum(map(self.base, falta)) * self.factor()[0]
 
+    def tope_reintento(self, rels, attempts):
+        """Cada reintento insiste mas que el anterior, para que siempre pueda mejorar algo."""
+        antes = max((self.res[r].get("intentos", NORMAL) for r in rels if r in self.res), default=0)
+        return max(DIFICIL, attempts or 0, antes * 2)
+
     def estimado_final(self):
         return sum(self.res[r].get("zonas", 1) * (DIFICIL - NORMAL) * .012 for r in self.dificiles())
 
@@ -466,7 +485,7 @@ class Plan:
             yield (str(i), t["lista"], self.abarca(t), len(t["rels"]), sz, tiempo, hechos)
         d = self.dificiles()
         if d:
-            yield ("Final", False, "Archivos difíciles", len(d), sum(self.res[r]["sz"] for r in d),
+            yield ("Final", False, "Reintentar los dañados", len(d), sum(self.res[r]["sz"] for r in d),
                    f"hasta {dura(self.estimado_final())}", 0)
 
 
@@ -697,6 +716,7 @@ class Ejecutor:
         self.sumapesos = sum(self.pesos.values()) or 1
         self.listo_peso = 0
         self.activos, self.verif, self.actual = [], [], None
+        self.problemas = []
         self.t0, self.previo, self.leidos, self.relect = time.time(), sum(self.pesos.values()) * plan.factor()[0], 0, 0
         self.fin = None
         self.pantalla, self.listos = Pantalla(con), deque(maxlen=50)
@@ -726,7 +746,7 @@ class Ejecutor:
         a, act = self.actual, []
         if a:
             act.append((ver(a.rel), f"leyendo · pasada {a.pasadas + 1}", None))
-        act += [(ver(j.rel), f"reparando · {j.dudosos()} zonas · intento {j.intentos}", None)
+        act += [(ver(j.rel), f"reparando · daño {len(j.trozos)}→{j.dudosos()} · intento {j.intentos}", None)
                 for j in list(self.activos)[:ACTIVOS] if j is not a]
         act += [(ver(j.rel), "verificando", None) for j, _ in list(self.verif)[:2] if j is not a]
         c = [(ICONO[k], NOMBRES[k], self.cuenta[k], COLOR[k] if self.cuenta[k] else GRIS) for k in ICONO]
@@ -740,12 +760,22 @@ class Ejecutor:
         self.p.anotar({"rel": rel, "st": st, "sz": a["sz"], "mt": a["mt"], "nota": nota, **mas})
         self.cuenta[st] += 1
         self.hechos += 1
-        self.listos.appendleft((ICONO[st], COLOR[st], ver(rel), {
+        if st in ("PARCIAL", "FALLIDO"):
+            self.problemas.append(rel)
+        estado = {
             "SANO": "sano", "REPARADO": "reparado", "EXTRA": "copiado en extra",
             "PARCIAL": f"parcial · {plural_e(mas['err'])}" if mas.get("err") else "parcial · sin confirmar",
-            "FALLIDO": "no se pudo leer"}[st]))
+            "FALLIDO": "no se pudo leer"}[st]
+        fila = Text()
+        if mas.get("ini"):
+            fila.append(f"daño {daño(mas)}  ", COLOR["PARCIAL"] if mas.get("dud") else COLOR["REPARADO"])
+        elif st == "PARCIAL":
+            fila.append("daño fijo  ", GRIS)
+        fila.append(estado, COLOR[st])
+        self.listos.appendleft((ICONO[st], COLOR[st], ver(rel), fila))
         self.listo_peso += self.pesos[rel]
-        self.anota(f"{st:<9} {ver(rel)}" + (f"  ({nota})" if nota else ""))
+        self.anota(f"{st:<9} {ver(rel)}" + (f"  daño {daño(mas)}" if "ini" in mas else "") +
+                   (f"  ({nota})" if nota else ""))
         if not con.is_terminal and st in ("REPARADO", "PARCIAL", "FALLIDO"):
             print(f"  {st:<9} {ver(rel)}  {nota}", flush=True)
 
@@ -773,7 +803,7 @@ class Ejecutor:
             return True
         dst = self.p.destino / j.rel
         j.cerrar()
-        dificil = dud > 0 and self.tope < DIFICIL
+        dificil = dud > 0                        # mas intentos todavia pueden mejorarlo
         if j.previo is not None and j.err is not None and j.err > j.previo:
             j.copia.unlink()                     # la version anterior era mejor
             j.err = j.previo
@@ -797,11 +827,11 @@ class Ejecutor:
             det.append("el daño ya es fijo o viene del archivo")
         st = "PARCIAL" if dud or j.err else "REPARADO" if tocado else "SANO"
         if dificil:
-            j.intentos = max(j.intentos, 0)
             j.guardar()
         else:
             j.estado.unlink(missing_ok=True)
-        self.cerrar(j.rel, st, "; ".join(det), err=j.err, dud=dud, zonas=len(j.malos), dificil=dificil)
+        self.cerrar(j.rel, st, "; ".join(det), err=j.err, dud=dud, zonas=len(j.malos), dificil=dificil,
+                    ini=len(j.trozos), intentos=j.intentos)
         return True
 
     def verificar(self, j):
@@ -1022,6 +1052,44 @@ def tabla_plan(p):
     con.print(t)
 
 
+def tabla_problemas(p, rels, maximo=40):
+    """Parciales y fallidos con su daño inicial → final, para ver que tan cerca quedaron."""
+    rs = [p.res[r] for r in rels if r in p.res]
+    if not rs:
+        return
+    rs.sort(key=lambda r: (not mejorable(r), r["st"] != "PARCIAL", -r.get("dud", 0)))
+    t = Table(box=box.SIMPLE_HEAD, header_style="bold", pad_edge=False, width=min(con.width, 100),
+              title="Parciales y fallidos", title_justify="left", title_style="bold")
+    t.add_column("", width=1)
+    t.add_column("Archivo", ratio=1, no_wrap=True, overflow="ellipsis")
+    t.add_column("Daño", justify="right", no_wrap=True)
+    t.add_column("Errores", justify="right", no_wrap=True)
+    t.add_column("Más intentos", no_wrap=True)
+    for r in rs[:maximo]:
+        c = COLOR[r["st"]]
+        t.add_row(Text(ICONO[r["st"]], f"bold {c}"), Text(corto(r["rel"], 60)),
+                  "-" if r["st"] == "FALLIDO" else daño(r), errores_txt(r.get("err")),
+                  Text("sí", VERDE) if mejorable(r) else
+                  Text("no, daño fijo" if r["st"] == "PARCIAL" else "no", GRIS))
+    con.print(t)
+    if len(rs) > maximo:
+        con.print(f"[{GRIS}]… y {len(rs) - maximo} más en repaired/repair.log[/]")
+    con.print(f"[{GRIS}]Daño: trozos de 512 B que se leyeron distinto al empezar → los que siguen sin confirmar.[/]")
+
+
+def sugerir(p, entrada, salida, uno):
+    """El comando para insistir solo con los que todavia pueden mejorar."""
+    d = [r for r in (p.d["archivos"] if not uno else [Path(entrada).name]) if r in p.res and mejorable(p.res[r])]
+    if not d:
+        return
+    cmd = f"python3 repair.py {shlex.quote(str(entrada))} {shlex.quote(str(salida))}" + ("" if uno else " --batch final")
+    tope = p.tope_reintento(d, None)
+    con.print()
+    con.print(f"[{AMBAR}]{plural(len(d)).capitalize()} todavía {'puede' if len(d) == 1 else 'pueden'} mejorar.[/] "
+              f"[{GRIS}]Para intentarlo (hasta {tope} intentos por trozo):[/]")
+    con.print(f"  [bold]{escape(cmd)}[/]", soft_wrap=True)
+
+
 def inhibir():
     try:
         return subprocess.Popen(["systemd-inhibit", "--what=sleep:idle", "--who=repair.py", "--why=Reparando archivos",
@@ -1047,6 +1115,7 @@ def ejecutar(p, origen, rels, tope, titulo, tanda=None):
     filas = [(ICONO[k], COLOR[k], NOMBRES[k].capitalize(), e.cuenta[k]) for k in ICONO if e.cuenta[k]]
     resumen(con, f"{ver(titulo)} · " + ("en pausa" if motivo else "terminado"), AMBAR if motivo else VERDE,
             [*filas, ("", "white", "Tiempo", dura(e.fin))])
+    tabla_problemas(p, e.problemas)
     if motivo == "cortado":
         con.print(f"[{AMBAR}]Avance guardado.[/] Repite el comando para continuar.")
     elif motivo == "desconectado":
@@ -1122,14 +1191,16 @@ def main():
             if p.hecho(rel) and p.existe(rel) and not p.res[rel].get("dificil"):
                 r = p.res[rel]
                 return con.print(f"Ya estaba hecho: [{COLOR[r['st']]}]{r['st']}[/] {escape(r['nota'])}")
+            tope = p.tope_reintento([rel], a.attempts) if p.hecho(rel) else a.attempts or DIFICIL
             vela = inhibir()
-            motivo = ejecutar(p, origen, [rel], a.attempts or DIFICIL, ver(rel))
+            motivo = ejecutar(p, origen, [rel], tope, ver(rel))
             r = p.res.get(rel)
             if r and not motivo:
                 con.print(f"[{COLOR[r['st']]}]{r['st']}[/]  {escape(r['nota'])}")
                 donde = salida / "repaired" / "extra" / r["en"] if r["st"] == "EXTRA" else p.destino / rel
                 if r["st"] != "FALLIDO":
                     con.print(f"[{GRIS}]{escape(ver(donde))}[/]", soft_wrap=True)
+                sugerir(p, ruta, salida, True)
             return 1 if motivo else 0
 
         with con.status("Revisando el origen…", spinner_style=AZUL) as st:
@@ -1190,8 +1261,8 @@ def main():
                 if not d:
                     con.print("No hay archivos difíciles pendientes.")
                     continue
-                tope = max(DIFICIL, a.attempts or 0)
-                m = ejecutar(p, origen, d, tope, "Tanda final · difíciles")
+                tope = p.tope_reintento(d, a.attempts)
+                m = ejecutar(p, origen, d, tope, "Tanda final · reintentar dañados")
             else:
                 if not q.isdigit() or not 1 <= int(q) <= len(ts):
                     con.print(f"[{ROJO}]No existe la tanda {escape(q)}.[/]")
@@ -1211,6 +1282,7 @@ def main():
                   soft_wrap=True)
         if c["PARCIAL"] or c["FALLIDO"]:
             con.print(f"[{GRIS}]Detalles de parciales y fallidos: repaired/repair.log y not_copied.md[/]")
+        sugerir(p, ruta, salida, False)
         return 0
     except Desconectado:
         con.print(f"[{ROJO}]El origen dejó de responder.[/] Reconéctalo y repite el comando.")
