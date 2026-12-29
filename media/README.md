@@ -31,11 +31,11 @@ Mide cada archivo y elige la compresión más ligera que conserva la calidad. Lo
 
 ```bash
 # Una carpeta completa
-python3 optimize.py ~/Videos/viaje ~/Resultados
+python3 optimize.py ~/Videos/viaje /mnt/data/result
 
 # Un solo video o una sola imagen
-python3 optimize.py ~/Videos/playa.mp4 ~/Resultados
-python3 optimize.py ~/Imágenes/foto.jpg ~/Resultados
+python3 optimize.py ~/Videos/playa.mp4 /mnt/data/result
+python3 optimize.py ~/Imágenes/foto.jpg /mnt/data/result
 ```
 
 ### Parámetros
@@ -47,16 +47,16 @@ python3 optimize.py ~/Imágenes/foto.jpg ~/Resultados
 
 ```bash
 # Más calidad, algo más de peso
-python3 optimize.py ~/Videos/viaje ~/Resultados --quality 97
+python3 optimize.py ~/Videos/viaje /mnt/data/result --quality 97
 
 # Más ligero, para compartir
-python3 optimize.py ~/Videos/viaje ~/Resultados --quality 88
+python3 optimize.py ~/Videos/viaje /mnt/data/result --quality 88
 
 # Limpiar siempre el ruido, por ejemplo en videos de noche
-python3 optimize.py ~/Videos/noche ~/Resultados --denoise si
+python3 optimize.py ~/Videos/noche /mnt/data/result --denoise si
 
 # No tocar nunca la imagen, y con más calidad
-python3 optimize.py ~/Videos/viaje ~/Resultados --denoise no --quality 97
+python3 optimize.py ~/Videos/viaje /mnt/data/result --denoise no --quality 97
 ```
 
 ### Estados
@@ -70,7 +70,7 @@ python3 optimize.py ~/Videos/viaje ~/Resultados --denoise no --quality 97
 ### Resultado
 
 ```
-Resultados/optimized/
+/mnt/data/result/optimized/
 ├── viaje/...        los archivos, con las mismas subcarpetas
 └── optimize.log     qué pasó con cada uno
 ```
@@ -87,11 +87,11 @@ El trabajo se divide en **tandas** de unos 30 minutos. Sin opciones, muestra el 
 
 ```bash
 # Ver el pronóstico y elegir la tanda
-python3 repair.py /run/media/usuario/USB ~/Resultados
+python3 repair.py /run/media/usuario/USB /mnt/data/result
 
 # Un solo video o una sola imagen (sin tandas)
-python3 repair.py /run/media/usuario/USB/playa.mp4 ~/Resultados
-python3 repair.py /run/media/usuario/USB/foto.jpg ~/Resultados
+python3 repair.py /run/media/usuario/USB/playa.mp4 /mnt/data/result
+python3 repair.py /run/media/usuario/USB/foto.jpg /mnt/data/result
 ```
 
 ### Parámetros
@@ -108,22 +108,22 @@ python3 repair.py /run/media/usuario/USB/foto.jpg ~/Resultados
 
 ```bash
 # Seguir con la siguiente tanda
-python3 repair.py /run/media/usuario/USB ~/Resultados --next
+python3 repair.py /run/media/usuario/USB /mnt/data/result --next
 
 # Una tanda específica
-python3 repair.py /run/media/usuario/USB ~/Resultados --batch 3
+python3 repair.py /run/media/usuario/USB /mnt/data/result --batch 3
 
 # Solo los archivos difíciles, al final
-python3 repair.py /run/media/usuario/USB ~/Resultados --batch final
+python3 repair.py /run/media/usuario/USB /mnt/data/result --batch final
 
 # Todo de una vez, por ejemplo de noche
-python3 repair.py /run/media/usuario/USB ~/Resultados --all
+python3 repair.py /run/media/usuario/USB /mnt/data/result --all
 
 # Tandas más cortas, de unos 10 minutos
-python3 repair.py /run/media/usuario/USB ~/Resultados --minutes 10 --next
+python3 repair.py /run/media/usuario/USB /mnt/data/result --minutes 10 --next
 
 # Insistir más con los difíciles
-python3 repair.py /run/media/usuario/USB ~/Resultados --batch final --attempts 10000
+python3 repair.py /run/media/usuario/USB /mnt/data/result --batch final --attempts 10000
 ```
 
 ### Estados
@@ -139,7 +139,7 @@ python3 repair.py /run/media/usuario/USB ~/Resultados --batch final --attempts 1
 ### Resultado
 
 ```
-Resultados/repaired/
+/mnt/data/result/repaired/
 ├── USB/...          fotos y videos, con las mismas subcarpetas
 ├── extra/           lo que no es foto ni video, todo junto
 ├── batches.md       tandas hechas y pendientes
@@ -147,7 +147,7 @@ Resultados/repaired/
 └── repair.log       detalle de cada archivo
 ```
 
-El avance se guarda en `Resultados/.repair`, una carpeta oculta. No la borres hasta terminar.
+El avance se guarda en `/mnt/data/result/.repair`, una carpeta oculta. No la borres hasta terminar.
 
 > No desconectes la memoria mientras trabaja, y no la formatees hasta revisar los resultados.
 
@@ -158,6 +158,6 @@ El avance se guarda en `Resultados/.repair`, una carpeta oculta. No la borres ha
 Primero reparar y después optimizar. Así nunca se comprime un video dañado que todavía se podía arreglar:
 
 ```bash
-python3 repair.py /run/media/usuario/USB ~/Resultados --all
-python3 optimize.py ~/Resultados/repaired ~/Resultados
+python3 repair.py /run/media/usuario/USB /mnt/data/result --all
+python3 optimize.py /mnt/data/result/repaired /mnt/data/result
 ```
