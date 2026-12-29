@@ -385,7 +385,7 @@ class Plan:
     def existe(self, rel):
         r = self.res[rel]
         return r["st"] == "FALLIDO" or os.path.exists(
-            self.salida / "extra" / r["en"] if r["st"] == "EXTRA" else self.destino / rel)
+            self.salida / "repaired" / "extra" / r["en"] if r["st"] == "EXTRA" else self.destino / rel)
 
     def dificiles(self):
         return [r for r in self.d["archivos"] if self.hecho(r) and self.res[r].get("dificil")]
