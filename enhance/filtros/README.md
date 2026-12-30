@@ -116,3 +116,22 @@ la misma regla en tus filtros para que las caras no se vean naranjas ni grises.
 `bn-contraste` y `bn-clasico`.
 
 También puedes crearlos y ajustarlos visualmente con `uv run enhance.py editor`: ver la sección "Editor de filtros" del README principal. El editor escribe estos mismos YAML, con los comentarios de rango y efecto generados desde el esquema.
+
+### Looks fuertes (más distintivos)
+
+| Filtro | Qué hace | LUT |
+|---|---|---|
+| `comercial` | Pop limpio y brillante: claridad, color vivo, piel sana. | no |
+| `teal-naranja` | Cine de verdad: sombras teal, luces naranjas, contraste de película. | CreativePack TealOrange1 |
+| `editorial` | Revista: color contenido y frío, contraste firme, negros profundos. | no |
+| `energia` | Punch para baile: mucho contraste y claridad, piel protegida. | no |
+| `documental` | Color honesto con grano suave, estilo Kodak Portra 400 NC. | Portra 400 NC |
+| `neon-noche` | Noche de club: sombras azul-moradas, luces magenta, negros profundos. | no |
+| `retro-70` | Foto de los 70: ámbar, negros suaves, grano marcado. | Kodachrome 64 |
+| `luminoso` | High-key: aireado y fresco, sombras abiertas sin quemar. | no |
+| `bn-dramatico` | Blanco y negro con negros profundos, claridad alta y grano. | no |
+| `ektar-vivo` | Color saturado y nítido de película de paisaje (Kodak Ektar 100). | Ektar 100 |
+
+Los de LUT necesitan `./install.sh --luts` (RawTherapee Film Simulation, CC BY-SA 4.0) y mezclan el
+LUT con una `intensidad` menor a 100 para que la piel no se pase. Sin el paquete instalado, cada uno
+se informa como un error de carga ("apunta a ..., que no existe") y los demás filtros siguen funcionando.

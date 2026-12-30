@@ -45,9 +45,13 @@ Códigos de salida: `0` todo bien, `1` hubo archivos fallidos, `2` argumentos in
 ## Filtros de color (`--filtro`)
 
 Dan un acabado profesional (corrección, luz, color, look, detalle) con archivos YAML comentados
-que usan los controles de Lightroom en español. Hay 14 en `filtros/`: `normal`, `natural`,
+que usan los controles de Lightroom en español. Hay 24 en `filtros/`: `normal`, `natural`,
 `sobrio`, `claro-aireado`, `invierno`, `moody`, `pelicula-calida`, `pelicula-fria`, `cine`,
-`vivido`, `mate-pastel`, `hora-dorada`, `bn-contraste` y `bn-clasico`.
+`vivido`, `mate-pastel`, `hora-dorada`, `bn-contraste`, `bn-clasico`,
+`comercial`, `teal-naranja`, `editorial`, `energia`, `documental`, `neon-noche`, `retro-70`, `luminoso`,
+`bn-dramatico` y `ektar-vivo`. Cuatro de los nuevos (`teal-naranja`, `documental`, `retro-70` y
+`ektar-vivo`) usan un LUT de película y necesitan `./install.sh --luts`; sin ese paquete se avisa
+cuáles no se pudieron cargar y los demás funcionan igual.
 
 ```bash
 uv run enhance.py video.mp4 salida --filtro invierno      # aplica ese filtro directo

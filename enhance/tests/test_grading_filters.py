@@ -1,4 +1,4 @@
-"""The 14 included filters: they load, protect skin and behave as described."""
+"""The 24 included filters: they load, protect skin and behave as described."""
 from __future__ import annotations
 
 import subprocess
@@ -6,25 +6,61 @@ from pathlib import Path
 
 import pytest
 
-from enhancer.grading import FILTERS_DIR, Grade, build_graph, for_still, load_filters
+from enhancer.grading import (
+    DEFAULT_LUT_DIRS,
+    FILTERS_DIR,
+    Grade,
+    build_graph,
+    for_still,
+    load_filters,
+)
 from enhancer.grading.schema import Basic
 from tests.conftest import needs_ffmpeg
 
 REQUIRED = {"normal", "natural", "sobrio", "claro-aireado", "invierno", "moody",
             "pelicula-calida", "pelicula-fria", "cine", "vivido", "mate-pastel", "hora-dorada",
             "bn-contraste", "bn-clasico"}
-FILTERS = load_filters(FILTERS_DIR)
+NEW = {"comercial", "teal-naranja", "editorial", "energia", "documental", "neon-noche",
+       "retro-70", "luminoso", "bn-dramatico", "ektar-vivo"}
+LUT_FILTERS = {"teal-naranja", "documental", "retro-70", "ektar-vivo"}
+FILTERS = load_filters(FILTERS_DIR, DEFAULT_LUT_DIRS)
+HAS_LUTS = not any(FILTERS.errors.get(f"{name}.yaml") for name in LUT_FILTERS)
+needs_luts = pytest.mark.skipif(not HAS_LUTS, reason="falta el pack de LUT (./install.sh --luts)")
 
 
-def test_all_fourteen_load_without_errors() -> None:
-    assert FILTERS.errors == {}
-    assert set(FILTERS.filters) >= REQUIRED
+def test_all_load_without_errors() -> None:
+    expected = set(FILTERS.errors) <= {f"{name}.yaml" for name in LUT_FILTERS}
+    assert expected, FILTERS.errors
+    assert set(FILTERS.filters) >= REQUIRED | (NEW - LUT_FILTERS)
     assert list(FILTERS.filters)[0] == "normal"
     assert all(grade.description for grade in FILTERS.filters.values())
 
 
-@pytest.mark.parametrize("name", sorted(REQUIRED))
+@needs_luts
+def test_all_twenty_four_load_with_the_lut_pack() -> None:
+    assert FILTERS.errors == {}
+    assert set(FILTERS.filters) >= REQUIRED | NEW
+
+
+def test_without_the_lut_pack_only_lut_filters_fail() -> None:
+    bare = load_filters(FILTERS_DIR)
+    assert set(bare.errors) == {f"{name}.yaml" for name in LUT_FILTERS}
+    assert all("no existe" in message for message in bare.errors.values())
+    assert set(bare.filters) >= REQUIRED | (NEW - LUT_FILTERS)
+
+
+def test_lut_filters_blend_and_mention_the_pack() -> None:
+    for name in LUT_FILTERS:
+        text = (FILTERS_DIR / f"{name}.yaml").read_text(encoding="utf-8")
+        assert "install.sh --luts" in text and "rawtherapee/" in text, name
+    for name in LUT_FILTERS & set(FILTERS.filters):
+        assert 0 < FILTERS.filters[name].lut.intensidad < 100
+
+
+@pytest.mark.parametrize("name", sorted(REQUIRED | NEW))
 def test_skin_rule(name: str) -> None:
+    if name not in FILTERS.filters:
+        pytest.skip("falta el pack de LUT")
     grade = FILTERS.filters[name]
     if grade.efectos.blanco_negro:
         return

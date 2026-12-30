@@ -1,0 +1,112 @@
+# ==========================================================================
+#  Filtro: editorial
+#  Plantilla comentada: cada campo muestra su rango y lo que hace.
+#  Todo es opcional: borra una línea (o déjala en 0 / false) y no cambia nada.
+#  Los controles y escalas son los de Lightroom (en español), de -100 a 100.
+#  Guía completa: filtros/README.md   ·   [aproximado] = ffmpeg lo imita sin ser exacto
+# ==========================================================================
+nombre: editorial                      # debe coincidir con el nombre del archivo
+descripcion: "Revista de moda: color contenido, contraste firme, claridad y negros profundos."
+
+# 1. CORRECCION: arreglos técnicos antes de dar estilo (se miden una vez por archivo)
+correccion:
+  balance_blancos_auto: true      # true/false: quita el tinte de las luces de interior (corrección fija, máx. ±10 %)
+  niveles_auto: true              # true/false: negros y blancos limpios, mide una vez (no parpadea)
+  antiparpadeo: false             # true/false: estabiliza el parpadeo de luces fluorescentes (solo video)
+  quitar_bloques: false           # false | "suave" | "fuerte": suaviza los cuadritos de WhatsApp/Telegram
+  tinte_sombras: 4                # -100..100  frío (-) o cálido (+) solo en las sombras
+  tinte_luces: 0                  # -100..100  frío (-) o cálido (+) solo en las luces
+
+# 2. BASICO: panel Básico de Lightroom, de -100 a 100 (exposición en EV)
+basico:
+  exposicion: 0                   # -3..3 EV  luz global: + más claro, - más oscuro
+  contraste: 36                   # -100..100  + separa claros y oscuros, - aplana
+  iluminaciones: -30              # -100..100  - recupera zonas quemadas, + las aviva
+  sombras: 0                      # -100..100  + abre las zonas oscuras, - las cierra
+  blancos: 6                      # -100..100  + blancos más brillantes, - más suaves
+  negros: -30                     # -100..100  + levanta el negro (mate), - negros más profundos
+  temperatura: -8                 # -100..100  - más frío (azul), + más cálido (amarillo)
+  matiz: 0                        # -100..100  - verdoso, + magenta/morado
+  textura: 14                     # -100..100  [aproximado] detalle fino (poros, tela): + realza, - suaviza
+  claridad: 28                    # -100..100  contraste de medios tonos: + más "cuerpo", - más suave
+  neblina: 14                     # -100..100  [aproximado] + quita la bruma, - agrega bruma
+  intensidad: -6                  # -100..100  satura solo los colores apagados (protege la piel)
+  saturacion: -24                 # -100..100  satura todo por igual (-100 = blanco y negro)
+
+# 3. CURVA: curva de tonos por puntos "entrada/salida" entre 0 y 1, separados por espacios
+#    Ejemplo: "0/0.03 0.25/0.22 0.75/0.78 1/0.97" = curva fílmica suave. Vacío = sin curva.
+curva:
+  maestra: "0/0 0.25/0.16 0.75/0.84 1/1"  # luminosidad de toda la imagen
+  rojo: ""                        # solo el canal rojo
+  verde: ""                       # solo el canal verde
+  azul: ""                        # solo el canal azul
+
+# 4. MEZCLA_COLORES: HSL por color (tono, saturacion, luminancia: -100..100)
+#    Regla de piel: en naranja y rojo, saturacion ≤ +10 y luminancia ≥ 0.
+mezcla_colores:
+  rojo:  # rojos (piel y labios: sin subir la saturación más de +10 ni bajar la luminancia)
+    tono: 0                       # -100..100  desplaza el color hacia el vecino
+    saturacion: 4                 # -100..100  más o menos intenso
+    luminancia: 0                 # -100..100  más claro (+) u oscuro (-)
+  naranja:  # naranjas, ESTA ES LA PIEL [aproximado: rojo+amarillo al 50 %]
+    tono: 0                       # -100..100  desplaza el color hacia el vecino
+    saturacion: 4                 # -100..100  más o menos intenso
+    luminancia: 4                 # -100..100  más claro (+) u oscuro (-)
+  amarillo:  # amarillos
+    tono: 0                       # -100..100  desplaza el color hacia el vecino
+    saturacion: 0                 # -100..100  más o menos intenso
+    luminancia: 0                 # -100..100  más claro (+) u oscuro (-)
+  verde:  # verdes (follaje)
+    tono: 0                       # -100..100  desplaza el color hacia el vecino
+    saturacion: -35               # -100..100  más o menos intenso
+    luminancia: 0                 # -100..100  más claro (+) u oscuro (-)
+  aguamarina:  # aguamarinas (cian)
+    tono: 0                       # -100..100  desplaza el color hacia el vecino
+    saturacion: -25               # -100..100  más o menos intenso
+    luminancia: 0                 # -100..100  más claro (+) u oscuro (-)
+  azul:  # azules (cielo)
+    tono: 0                       # -100..100  desplaza el color hacia el vecino
+    saturacion: -15               # -100..100  más o menos intenso
+    luminancia: 0                 # -100..100  más claro (+) u oscuro (-)
+  morado:  # morados [aproximado: azul+magenta al 50 %]
+    tono: 0                       # -100..100  desplaza el color hacia el vecino
+    saturacion: 0                 # -100..100  más o menos intenso
+    luminancia: 0                 # -100..100  más claro (+) u oscuro (-)
+  magenta:  # magentas
+    tono: 0                       # -100..100  desplaza el color hacia el vecino
+    saturacion: 0                 # -100..100  más o menos intenso
+    luminancia: 0                 # -100..100  más claro (+) u oscuro (-)
+
+# 5. GRADACION_COLOR: tiñe sombras, medios y luces (tono 0-360°: 0 rojo, 40 naranja, 120 verde, 215 azul, 255 azul-morado, 300 magenta)
+#    Regla de piel: saturacion de las sombras ≤ 20.
+gradacion_color:
+  sombras:  # zonas oscuras
+    tono: 220                     # 0..360  color del tinte en grados
+    saturacion: 10                # 0..100  fuerza del tinte (0 = sin tinte)
+  medios:  # tonos medios (incluye la piel: poco)
+    tono: 0                       # 0..360  color del tinte en grados
+    saturacion: 0                 # 0..100  fuerza del tinte (0 = sin tinte)
+  luces:  # zonas claras
+    tono: 50                      # 0..360  color del tinte en grados
+    saturacion: 8                 # 0..100  fuerza del tinte (0 = sin tinte)
+
+# 6. LUT: tabla de color profesional (.cube o HaldCLUT .png)
+lut:
+  archivo: ""                     # ruta absoluta, relativa a filtros/ o a vendor/luts/ (ej. rawtherapee/...); vacío = sin LUT
+  intensidad: 100                 # 0..100  mezcla con el original (50 = a medio camino)
+
+# 7. DETALLE: ruido, enfoque y bandas
+detalle:
+  reduccion_ruido:
+    luminancia: 12                # 0..100  limpia el grano de brillo
+    color: 10                     # 0..100  limpia las manchas de color
+    calidad: "rapida"             # "rapida" | "alta": rapida = hqdn3d en CPU; alta = nlmeans en la GPU Vulkan (en CPU es más lento)
+  enfoque:
+    cantidad: 65                  # 0..150  nitidez adaptativa que evita halos (150 = máximo)
+  quitar_bandas: 0                # 0..100  suaviza escalones de color en cielos y paredes lisas
+
+# 8. EFECTOS: acabado final
+efectos:
+  vineta: -10                     # -100..0  oscurece las esquinas (solo se admite oscurecer)
+  granulado: 6                    # 0..100  grano de película solo en la luminancia
+  blanco_negro: false             # true/false: convierte a blanco y negro (al final; el color previo sirve para el tono gris)

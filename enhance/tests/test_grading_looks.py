@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 
 from enhancer.grading import (
+    DEFAULT_LUT_DIRS,
     FILTERS_DIR,
     Grade,
     build_graph,
@@ -17,9 +18,11 @@ from enhancer.grading import (
 )
 from tests.conftest import needs_ffmpeg
 
-FILTERS = load_filters(FILTERS_DIR).filters
+FILTERS = load_filters(FILTERS_DIR, DEFAULT_LUT_DIRS).filters
 COLOUR = ("natural", "sobrio", "claro-aireado", "invierno", "moody", "pelicula-calida",
-          "pelicula-fria", "cine", "vivido", "mate-pastel", "hora-dorada")
+          "pelicula-fria", "cine", "vivido", "mate-pastel", "hora-dorada",
+          "comercial", "teal-naranja", "editorial", "energia", "documental", "neon-noche",
+          "retro-70", "luminoso", "ektar-vivo")
 SIDE = 64
 
 
@@ -54,13 +57,15 @@ def flat(tmp_path_factory: pytest.TempPathFactory) -> Path:
 @needs_ffmpeg
 @pytest.mark.parametrize("name", COLOUR)
 def test_no_milky_blacks(name: str, flat: Path, tmp_path: Path) -> None:
+    if name not in FILTERS:
+        pytest.skip("falta el pack de LUT (./install.sh --luts)")
     limit = 0.18 if name == "mate-pastel" else 0.12
     assert np.percentile(_luma(_render(FILTERS[name], flat, tmp_path)), 2) < limit
 
 
 @needs_ffmpeg
 def test_colour_looks_enable_auto_levels() -> None:
-    assert all(FILTERS[name].correccion.niveles_auto for name in COLOUR)
+    assert all(FILTERS[name].correccion.niveles_auto for name in COLOUR if name in FILTERS)
 
 
 @needs_ffmpeg
