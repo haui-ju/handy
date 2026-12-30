@@ -126,7 +126,7 @@ def test_header_has_environment_options_command_and_media(monkeypatch):
     monkeypatch.setattr(runlog.doctor, "gpu_names", lambda: "Intel Arc")
     monkeypatch.setattr(runlog, "_git_commit", lambda: "commit abc1234")
     monkeypatch.setattr(runlog.tools, "find", lambda name: f"/vendor/bin/{name}")
-    options = Options(mode="ai", scale=2, log=True)
+    options = Options(mode="ai", model="fast", scale=2, log=True)
     env = runlog.environment_lines(["upscale", "interpolate"], options)
     info = MediaInfo("video", 640, 360, 20.0, 30.0, 600, False, True, "aac", 90)
     lines = runlog.header_lines(["enhance.py", "in", "out", "--log"], options, info,

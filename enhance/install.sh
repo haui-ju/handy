@@ -13,11 +13,17 @@ ESRGAN_SHA256="e5aa6eb131234b87c0c51f82b89390f5e3e642b7b70f2b9bbe95b6a285a40c96"
 RIFE_URL="https://github.com/nihui/rife-ncnn-vulkan/releases/download/20221029/rife-ncnn-vulkan-20221029-ubuntu.zip"
 RIFE_SHA256="1e2c7ee7fa7daa326542d50622f0afedc80cf6f1858bda411d16385ffa5cdf68"
 RIFE_MODEL="rife-v4.6"
+OPENVINO_WEIGHTS_URL="https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesr-animevideov3.pth"
+OPENVINO_WEIGHTS_SHA256="b8a8376811077954d82ca3fcf476f1ac3da3e8a68a4f4d71363008000a18b75d"
+OPENVINO_DIR="$VENDOR/models/openvino"
 LUTS_URL="https://rawtherapee.com/shared/HaldCLUT.zip"
 LUTS_SHA256="0ffca81f30c72d7bbb85adab0ed98bbdeb0e1034cd6f5986f9f993bb66999dc2"
 LUTS_DIR="$VENDOR/luts/rawtherapee"
 
 PACMAN_PACKAGES=(ffmpeg vulkan-intel vulkan-icd-loader vulkan-tools unzip curl uv)
+# Motor rápido (OpenVINO en la GPU): runtime OpenCL y Level Zero de Intel. Opcionales: sin ellos
+# --model rapido cae a ncnn.
+OPENVINO_PACKAGES=(intel-compute-runtime level-zero-loader)
 OPTIONAL_PACKAGES=(ruff shellcheck)
 
 WITH_AI=1
@@ -31,8 +37,9 @@ usage() {
 Uso: ./install.sh [opciones]
 
 Instala las dependencias de sistema (pacman en Arch), crea el entorno de
-Python con uv (uv sync --frozen, versiones de uv.lock) y descarga a vendor/
-los binarios de Real-ESRGAN y RIFE, verificando su SHA-256.
+Python con uv (uv sync --frozen, versiones de uv.lock; incluye OpenVINO y NNCF
+para el motor rápido) y descarga a vendor/ los binarios de Real-ESRGAN y RIFE y
+los pesos del motor rápido, verificando su SHA-256.
 
 Opciones:
   --no-ai     no descarga nada a vendor/ (solo dependencias de sistema)
@@ -196,6 +203,31 @@ install_rife() {
   log "RIFE: instalado ($RIFE_MODEL)."
 }
 
+openvino_weights_installed() {
+  [[ -f "$OPENVINO_DIR/realesr-animevideov3.pth" ]] &&
+    [[ "$(sha256sum "$OPENVINO_DIR/realesr-animevideov3.pth" | cut -d' ' -f1)" == "$OPENVINO_WEIGHTS_SHA256" ]]
+}
+
+install_openvino_weights() {
+  if openvino_weights_installed; then
+    log "Motor rápido: pesos ya instalados."
+    return 0
+  fi
+  mkdir -p "$OPENVINO_DIR"
+  download_verified "$OPENVINO_WEIGHTS_URL" "$OPENVINO_WEIGHTS_SHA256" "$OPENVINO_DIR/realesr-animevideov3.pth"
+  log "Motor rápido: pesos instalados (la red se construye al primer uso de cada tamaño)."
+}
+
+report_openvino_packages() {
+  local missing=()
+  is_arch || return 0
+  mapfile -t missing < <(missing_packages "${OPENVINO_PACKAGES[@]}")
+  if ((${#missing[@]} > 0)); then
+    warn "Motor rápido: faltan paquetes de GPU: ${missing[*]}"
+    warn "Instálalos con: sudo pacman -S --needed ${missing[*]}"
+  fi
+}
+
 install_ai_binaries() {
   if ((WITH_AI == 0)); then
     log "Binarios de IA: omitidos (--no-ai)."
@@ -204,6 +236,8 @@ install_ai_binaries() {
   init_work_dir
   install_esrgan
   install_rife
+  install_openvino_weights
+  report_openvino_packages
 }
 
 # --- LUT de película (opcional, --luts) ---------------------------------------
@@ -258,7 +292,7 @@ setup_python_env() {
   command -v uv >/dev/null 2>&1 ||
     die "uv no está instalado. En Arch: sudo pacman -S --needed uv. En otras distribuciones: https://docs.astral.sh/uv/getting-started/installation/"
   log "Creando el entorno de Python con uv..."
-  (cd "$ROOT" && uv sync --frozen) ||
+  (cd "$ROOT" && uv sync --frozen --group openvino) ||
     die "uv sync falló. Si uv.lock está desactualizado, ejecuta: uv lock"
 }
 

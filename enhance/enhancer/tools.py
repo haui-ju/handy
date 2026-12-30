@@ -138,3 +138,27 @@ def ffmpeg_progress(
             report(min(1.0, seconds / total_seconds))
 
     return on_line
+
+
+def spawn(cmd: Sequence[str | Path], *, stdin: int | None = None, stdout: int | None = None,
+          pass_fds: Sequence[int] = (), cwd: Path | None = None) -> subprocess.Popen:
+    """Start a long-lived process for a pipeline (own process group, stderr captured as bytes).
+
+    The caller owns its pipes; use `terminate` to stop it. Unlike `run`, nothing is read here.
+    """
+    return subprocess.Popen(
+        [str(c) for c in cmd], stdin=stdin, stdout=stdout, stderr=subprocess.PIPE, cwd=cwd,
+        bufsize=0, pass_fds=tuple(pass_fds), start_new_session=True)
+
+
+def terminate(proc: subprocess.Popen, grace: float = KILL_GRACE_SECONDS) -> None:
+    """Stop a process and its group: SIGTERM, then SIGKILL after `grace` seconds. Idempotent."""
+    if proc.poll() is not None:
+        _kill_group(proc, signal.SIGKILL)       # stray children of the group, if any
+        return
+    _kill_group(proc, signal.SIGTERM)
+    try:
+        proc.wait(timeout=grace)
+    except subprocess.TimeoutExpired:
+        _kill_group(proc, signal.SIGKILL)
+        proc.wait()

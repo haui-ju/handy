@@ -90,7 +90,7 @@ def test_record_keeps_benchmark_and_plan_note_text() -> None:
 
 # --- stages -----------------------------------------------------------------
 def test_upscale_weight_falls_back_then_uses_measurement() -> None:
-    stage, options = upscale.UpscaleStage(), Options(mode="ai")
+    stage, options = upscale.UpscaleStage(), Options(mode="ai", model="fast")
     info = video(100)
     default = stage.weight(info, options)
     assert not stage.is_calibrated(info, options)
@@ -171,7 +171,7 @@ def test_confirm_averages_and_can_overturn_a_lucky_winner() -> None:
 
 def test_interpolate_calibration_accounts_for_the_ai_scale() -> None:
     stage, info = interpolate.InterpolateStage(), video(300)
-    ai = Options(mode="ai", scale=2, fps=60)
+    ai = Options(mode="ai", model="fast", scale=2, fps=60)
     calibration.record("interpolate", interpolate.MODEL, 1, 576 * 1024 * 4 / 1e6, 600, 120.0)
     assert stage.is_calibrated(info, ai)
     assert not stage.is_calibrated(info, Options(fps=60))

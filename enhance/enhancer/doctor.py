@@ -188,6 +188,20 @@ def check_rife() -> CheckResult:
     return _check_ai_tool("rife", "RIFE", "rife-ncnn-vulkan", "rife", RIFE_MODEL)
 
 
+def check_openvino() -> CheckResult:
+    """The `rapido` engine: OpenVINO + official weights + an Intel GPU it can see."""
+    from enhancer import ai_openvino
+    label = "Motor rápido (OpenVINO)"
+    reason = ai_openvino.unavailable()
+    if reason:
+        return _warn("openvino", label, f"{reason}; --model rapido usará fast (ncnn), mucho más "
+                     "lento", INSTALL_FIX)
+    import openvino
+    int8 = "con INT8 (NNCF)" if ai_openvino.has_module("nncf") else "solo FP16 (falta nncf)"
+    return _ok("openvino", label, f"openvino {openvino.__version__} · "
+               f"{ai_openvino.device_name()} · {int8}")
+
+
 # --- Film LUTs (optional pack; never affects the modes) ---------------------
 def check_luts() -> CheckResult:
     count = len(list(LUTS_DIR.glob("*/*/*.png"))) if LUTS_DIR.is_dir() else 0
@@ -279,6 +293,7 @@ CHECKS: tuple[tuple[str, str, Check], ...] = (
     ("vidstab", "vidstab", check_vidstab),
     ("realesrgan", "Real-ESRGAN", check_realesrgan),
     ("rife", "RIFE", check_rife),
+    ("openvino", "Motor rápido (OpenVINO)", check_openvino),
     ("gpu", "GPU Vulkan", check_gpu),
     ("luts", "LUTs de película", check_luts),
     ("calibration", "Calibración de GPU", check_calibration),

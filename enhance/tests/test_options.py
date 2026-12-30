@@ -6,7 +6,7 @@ from enhancer.options import Options, OptionsError
 def test_defaults():
     o = Options()
     assert (o.mode, o.preset, o.stabilize) == ("clean", "medium", None)
-    assert (o.scale, o.model) == (2, "fast")
+    assert (o.scale, o.model, o.ia_mix) == (2, "rapido", 50)
     assert (o.fps, o.crf, o.dry_run) == (None, 18, False)
 
 
@@ -89,3 +89,17 @@ def test_fingerprint_includes_stabilization_strength_in_every_mode():
         assert Options(mode=mode, stabilize="fuerte").fingerprint() != normal
         assert Options(mode=mode, stabilize=True).fingerprint() == normal
     assert Options().fingerprint() == Options(stabilize=False).fingerprint()
+
+
+def test_ia_mix_validated():
+    with pytest.raises(OptionsError, match="--ia-mezcla"):
+        Options(mode="ai", ia_mix=150)
+
+
+def test_fingerprint_counts_model_and_mix_only_when_they_apply():
+    base = Options(mode="ai")
+    assert base.fingerprint() != Options(mode="ai", model="fast").fingerprint()
+    assert base.fingerprint() != Options(mode="ai", ia_mix=70).fingerprint()
+    assert (Options(mode="ai", model="fast").fingerprint()
+            == Options(mode="ai", model="fast", ia_mix=70).fingerprint())
+    assert Options(ia_mix=70).fingerprint() == Options().fingerprint()     # clean mode

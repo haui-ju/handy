@@ -1,0 +1,168 @@
+"""Streaming engine with a fake AI (nearest x4, no GPU) over a tiny synthetic video."""
+from __future__ import annotations
+
+import subprocess
+import threading
+import time
+from collections.abc import Iterable, Iterator
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from enhancer import frames, stream, tools
+from enhancer.options import Options
+from enhancer.probe import probe
+from enhancer.stages.base import Progress, StageContext
+from enhancer.stages.upscale import engine_for
+
+
+class FakeEngine:
+    """Nearest-neighbour x4: what the network does, without a GPU."""
+
+    def __init__(self, height: int, width: int, delay: float = 0.0) -> None:
+        self.shape, self.out_shape, self.delay = (height, width), (height * 4, width * 4), delay
+        self.calls = 0
+
+    def infer_stream(self, frames_in: Iterable[np.ndarray]) -> Iterator[np.ndarray]:
+        for frame in frames_in:
+            self.calls += 1
+            if self.delay:
+                time.sleep(self.delay)
+            yield frame.repeat(4, axis=0).repeat(4, axis=1)
+
+
+class StuckEngine(FakeEngine):
+    def infer_stream(self, frames_in: Iterable[np.ndarray]) -> Iterator[np.ndarray]:
+        time.sleep(3)
+        yield from super().infer_stream(frames_in)
+
+
+def make_ctx(tmp_path: Path, events: list[Progress], cancel: threading.Event | None = None,
+             **options: object) -> StageContext:
+    work = tmp_path / "work"
+    work.mkdir(exist_ok=True)
+    return StageContext(Options(mode="ai", **options), work, cancel or threading.Event(),
+                        events.append)
+
+
+def setup(video: Path, mix: int = 50):
+    info = probe(video)
+    geo = stream.geometry(info.width, info.height, (info.width * 2, info.height * 2), mix)
+    return info, geo
+
+
+def children_alive(marker: str) -> bool:
+    return subprocess.run(["pgrep", "-f", marker], capture_output=True).returncode == 0
+
+
+def test_streaming_blend_produces_x2_video_with_audio(video_progressive, tmp_path):
+    info, geo = setup(video_progressive)
+    ctx = make_ctx(tmp_path, [])
+    dst = tmp_path / "out.mp4"
+    produced = stream.process(video_progressive, dst, info, ctx,
+                              FakeEngine(*geo.ai_in[::-1]), geo)
+    out = probe(dst)
+    assert (out.width, out.height) == (320, 240)
+    assert produced == out.frame_count == 50
+    assert out.has_audio
+
+
+@pytest.mark.parametrize("mix", [0, 100])
+def test_extreme_mixes(video_progressive, tmp_path, mix):
+    info, geo = setup(video_progressive, mix)
+    engine = stream.IdentityEngine(*geo.ai_in[::-1]) if mix == 0 else FakeEngine(*geo.ai_in[::-1])
+    dst = tmp_path / "out.mp4"
+    stream.process(video_progressive, dst, info, make_ctx(tmp_path, []), engine, geo)
+    assert (probe(dst).width, probe(dst).height) == (320, 240)
+
+
+def test_segments_resume_without_repeating_finished_ones(video_progressive, tmp_path):
+    info, geo = setup(video_progressive)
+    events: list[Progress] = []
+    ctx = make_ctx(tmp_path, events)
+    engine = FakeEngine(*geo.ai_in[::-1])
+    stream.process(video_progressive, tmp_path / "a.mp4", info, ctx, engine, geo,
+                   segment_seconds=1.0)
+    first_calls = engine.calls
+    (ctx.workdir / "stream" / "part_1.done").unlink()
+    stream.process(video_progressive, tmp_path / "b.mp4", info, ctx, engine, geo,
+                   segment_seconds=1.0)
+    assert 0 < engine.calls - first_calls < first_calls          # only segment 2 again
+    assert any(e.reused == (1,) for e in events)
+    assert probe(tmp_path / "b.mp4").frame_count == 50
+
+
+def test_cancel_kills_every_child(video_progressive, tmp_path):
+    info, geo = setup(video_progressive)
+    cancel = threading.Event()
+    ctx = make_ctx(tmp_path, [], cancel)
+    threading.Timer(1.0, cancel.set).start()
+    with pytest.raises(tools.Cancelled):
+        stream.process(video_progressive, tmp_path / "o.mp4", info, ctx,
+                       FakeEngine(*geo.ai_in[::-1], delay=0.5), geo)
+    time.sleep(0.3)
+    assert not children_alive(str(tmp_path / "work" / "stream"))
+
+
+def test_watchdog_aborts_when_nothing_moves(video_progressive, tmp_path):
+    info, geo = setup(video_progressive)
+    with pytest.raises(stream.StreamError, match="sin avance"):
+        stream.process(video_progressive, tmp_path / "o.mp4", info, make_ctx(tmp_path, []),
+                       StuckEngine(*geo.ai_in[::-1]), geo, stall=1.0)
+    time.sleep(0.3)
+    assert not children_alive(str(tmp_path / "work" / "stream"))
+
+
+def test_failing_child_reports_stderr_and_stops_the_other(video_progressive, tmp_path):
+    info, geo = setup(video_progressive, 100)
+    ctx = make_ctx(tmp_path, [])
+    p1 = stream.p1_command(video_progressive, geo, seek=0, frames=50,
+                           steps=["nosuchfilter=1"], hardware=[], source_fd=None)
+    pf = stream.pf_command(tmp_path / "x.mp4", geo, "25/1", ctx.options, source_fd=None)
+    with pytest.raises(stream.StreamError) as caught:
+        stream.run_segment(p1, pf, geo, FakeEngine(60, 80), None, threading.Event(), lambda n: None)
+    assert "stderr" in str(caught.value) and "nosuchfilter" in str(caught.value)
+
+
+def test_engine_for_falls_back_to_ncnn_with_a_note(video_progressive, monkeypatch):
+    from enhancer import ai_openvino
+    info = probe(video_progressive)
+    monkeypatch.setattr(ai_openvino, "unavailable", lambda: "falta OpenVINO")
+    model, note = engine_for(info, Options(mode="ai"))
+    assert model == "fast" and "falta OpenVINO" in note
+    assert engine_for(info, Options(mode="ai", ia_mix=0))[0] == "rapido"
+    assert engine_for(info, Options(mode="ai", model="quality")) == ("quality", None)
+    monkeypatch.setattr(ai_openvino, "unavailable", lambda: None)
+    assert engine_for(info, Options(mode="ai")) == ("rapido", None)
+    assert engine_for(info, Options(mode="ai", scale=4))[0] == "fast"
+
+
+def test_geometry_halves_the_input():
+    geo = stream.geometry(592, 1280, (1184, 2560), 50)
+    assert geo.ai_in == (296, 640) and geo.ai_out == (1184, 2560) and geo.blends
+
+
+def test_plan_chunks_used_by_stream_match_frames(video_progressive):
+    assert len(frames.plan_chunks(probe(video_progressive), 1.0)) == 2
+
+
+def test_relative_paths_work_when_a_child_uses_another_cwd(video_progressive, tmp_path,
+                                                          monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    info, geo = setup(video_progressive)
+    work = Path("rel/work")
+    work.mkdir(parents=True)
+    ctx = StageContext(Options(mode="ai"), work, threading.Event(), lambda e: None)
+    trf = tmp_path / "m.trf"
+    trf.write_text("VID.STAB 1\n" + "".join(
+        f"Frame {i} (List 0 [])\n" for i in range(1, 51)))
+    stab = frames.Stabilizer(trf, _strength(), 0.0, 50)
+    stream.process(video_progressive, Path("rel/out.mp4"), info, ctx,
+                   FakeEngine(*geo.ai_in[::-1]), geo, stabilizer=stab)
+    assert probe(tmp_path / "rel/out.mp4").frame_count == 50
+
+
+def _strength():
+    from enhancer import stabilize
+    return stabilize.resolve("suave")

@@ -35,9 +35,34 @@ class ModelSpec:
 
 
 MODELS: dict[str, ModelSpec] = {
+    "rapido": ModelSpec("rapido", (2,), 0.15, 2),
     "fast": ModelSpec("realesr-animevideov3", (2, 3, 4), 2.7, 2),
     "quality": ModelSpec("realesrgan-x4plus", (4,), 22.5, 4),
 }
+
+
+def engine_for(info: MediaInfo, options: Options) -> tuple[str, str | None]:
+    """(model that will really run, Spanish note when it is not the requested one).
+
+    `rapido` streams through OpenVINO: it needs the library, the weights and the GPU, only
+    scales x2 and only handles videos; anything else uses `fast` (ncnn).
+    """
+    if options.model != "rapido":
+        return options.model, None
+    if info.kind != "video":
+        return "fast", None
+    if options.scale != 2:
+        return "fast", "--model rapido solo escala x2: se usa fast (ncnn)"
+    side = max(output_size(info, 2))
+    if side > MAX_SIDE:
+        return "fast", f"el resultado pasaría de {MAX_SIDE} px: se usa fast (ncnn)"
+    if options.ia_mix == 0:
+        return "rapido", None                  # no AI at all: nothing to load
+    from enhancer import ai_openvino
+    reason = ai_openvino.unavailable()
+    if reason:
+        return "fast", f"Motor rápido no disponible ({reason}). Se usa fast (ncnn), mucho más lento"
+    return "rapido", None
 
 
 def displayed(info: MediaInfo) -> MediaInfo:
@@ -128,7 +153,7 @@ class UpscaleStage:
         return ".mp4" if info.kind == "video" else ".png"
 
     def weight(self, info: MediaInfo, options: Options) -> float:
-        spec = MODELS[options.model]
+        spec = MODELS[engine_for(info, options)[0]]
         scale = effective_scale(info, options.scale) or options.scale
         megapixels = info.width * info.height / 1e6
         measured = self._measured(info, options)
@@ -145,7 +170,7 @@ class UpscaleStage:
     def _measured(info: MediaInfo, options: Options) -> float | None:
         if info.kind != "video":
             return None
-        spec = MODELS[options.model]
+        spec = MODELS[engine_for(info, options)[0]]
         scale = effective_scale(info, options.scale) or options.scale
         return calibration.cost(STAGE_KEY, spec.name, scale, info.width * info.height / 1e6)
 
@@ -156,11 +181,30 @@ class UpscaleStage:
         if scale != ctx.options.scale:
             ctx.report(Progress(STEP_SCALE, None,
                                 note=f"factor reducido a x{scale} (límite {MAX_SIDE} px)"))
-        spec = MODELS[ctx.options.model]
-        if info.kind == "image":
+        model, note = engine_for(info, ctx.options)
+        if note:
+            ctx.report(Progress(STEP_SCALE, None, note=note))
+        spec = MODELS[model]
+        if model == "rapido":
+            self._run_rapido(src, dst, info, ctx)
+        elif info.kind == "image":
             self._run_image(src, dst, info, ctx, spec, scale)
         else:
             self._run_video(src, dst, info, ctx, spec, scale)
+
+    def _run_rapido(self, src: Path, dst: Path, info: MediaInfo, ctx: StageContext) -> None:
+        """Streaming engine: decode, AI and encode in segments without PNG frames."""
+        from enhancer import stream
+        shown = displayed(info)
+        geo = stream.geometry(shown.width, shown.height, output_size(info, 2),
+                              ctx.options.ia_mix)
+        stabilizer = frames.prepare_stabilizer(src, info, ctx)
+        engine = (stream.IdentityEngine(*geo.ai_in[::-1]) if geo.mix == 0
+                  else stream.open_engine(src, info, ctx, geo))
+        started = time.monotonic()
+        produced = stream.process(src, dst, info, ctx, engine, geo, stabilizer=stabilizer)
+        calibration.record(STAGE_KEY, MODELS["rapido"].name, 2, info.width * info.height / 1e6,
+                           produced, time.monotonic() - started)
 
     def _run_video(self, src: Path, dst: Path, info: MediaInfo, ctx: StageContext,
                    spec: ModelSpec, scale: int) -> None:

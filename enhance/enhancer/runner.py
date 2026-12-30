@@ -14,7 +14,7 @@ from pathlib import Path
 
 from rich.console import Console
 
-from enhancer import calibration, encode, frames, runlog, stabilize, tools, ui
+from enhancer import calibration, encode, frames, runlog, stabilize, stream, tools, ui
 from enhancer.discovery import OUTPUT_DIRNAME, Job, discover
 from enhancer.grading import Measured, Share, measure
 from enhancer.options import Options
@@ -117,16 +117,32 @@ def describe(item: PlanItem, options: Options) -> FileMeta:
                                  or options.scale) if "upscale" in names
              else (shown.width, shown.height))
     return FileMeta(before=f"{shown.width}x{shown.height}", after=f"{after[0]}x{after[1]}",
-                    mode=_mode_text(names, options, item.absorbed),
-                    device="GPU (Vulkan)" if names & {"upscale", "interpolate"} else "CPU",
+                    mode=_mode_text(names, options, item.absorbed, item.info),
+                    device=_device_text(item.info, names, options),
                     frames=item.info.frame_count, steps=_expected_steps(item, names, options))
 
 
-def _mode_text(names: set[str], options: Options, absorbed: bool = False) -> str:
+def _rapido(info: MediaInfo | None, names: set[str], options: Options) -> bool:
+    """True when the upscale stage of this file will run on the streaming engine."""
+    return (info is not None and "upscale" in names
+            and upscale.engine_for(info, options)[0] == "rapido")
+
+
+def _device_text(info: MediaInfo | None, names: set[str], options: Options) -> str:
+    if _rapido(info, names, options):
+        return "GPU (OpenVINO)"
+    return "GPU (Vulkan)" if names & {"upscale", "interpolate"} else "CPU"
+
+
+def _mode_text(names: set[str], options: Options, absorbed: bool = False,
+               info: MediaInfo | None = None) -> str:
     parts = []
     stab = f" + estabilizar {options.stabilize}" if options.stabilize else ""
-    if "upscale" in names:
-        parts.append(f"ai · {upscale.MODELS[options.model].name} x{options.scale}" + stab)
+    if _rapido(info, names, options):
+        parts.append(f"ai · rapido x2 · mezcla {options.ia_mix} %" + stab)
+    elif "upscale" in names:
+        model = upscale.engine_for(info, options)[0] if info is not None else options.model
+        parts.append(f"ai · {upscale.MODELS[model].name} x{options.scale}" + stab)
     if "clean" in names:
         parts.append(f"clean · {options.preset}" + stab)
     if "filter" in names or absorbed:
@@ -151,6 +167,8 @@ def _expected_steps(item: PlanItem, names: set[str], options: Options) -> tuple[
         steps += applying
     elif _stabilizing_stage(item.stages, item.info, options):
         steps.append(frames.STEP_ANALYZE)
+    if _rapido(item.info, names, options) and "interpolate" not in names:
+        return tuple(steps + [stream.STEP_STREAM, frames.STEP_CONCAT] + applying)
     chunked = [frames.STEP_EXTRACT]
     chunked += [upscale.STEP_SCALE] if "upscale" in names else []
     chunked += [interpolate.STEP_INTERPOLATE] if "interpolate" in names else []

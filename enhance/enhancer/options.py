@@ -12,7 +12,8 @@ from enhancer.grading import NORMAL, Grade, fingerprint, is_identity
 MODES = ("clean", "ai")
 PRESETS = ("light", "medium", "strong")
 SCALES = (2, 3, 4)
-MODELS = ("fast", "quality")
+MODELS = ("rapido", "fast", "quality")
+IA_MIX_RANGE = (0, 100)
 CRF_RANGE = (0, 51)
 ENCODERS = ("auto", "hw", "cpu")
 
@@ -27,7 +28,8 @@ class Options:
     preset: Literal["light", "medium", "strong"] = "medium"
     stabilize: str | None = None      # strength name (suave, normal, fuerte, tripode) or off
     scale: Literal[2, 3, 4] = 2
-    model: Literal["fast", "quality"] = "fast"
+    model: Literal["rapido", "fast", "quality"] = "rapido"
+    ia_mix: int = 50                  # rapido: weight of the AI against the lanczos source, 0-100
     fps: int | None = None
     crf: int = 18
     encoder: Literal["auto", "hw", "cpu"] = "auto"
@@ -51,6 +53,9 @@ class Options:
         _check("--scale", self.scale, SCALES)
         _check("--model", self.model, MODELS)
         _check("--codificador", self.encoder, ENCODERS)
+        if not IA_MIX_RANGE[0] <= self.ia_mix <= IA_MIX_RANGE[1]:
+            raise OptionsError(f"--ia-mezcla debe estar entre {IA_MIX_RANGE[0]} y "
+                               f"{IA_MIX_RANGE[1]}.")
         if not CRF_RANGE[0] <= self.crf <= CRF_RANGE[1]:
             raise OptionsError(f"--crf debe estar entre {CRF_RANGE[0]} y {CRF_RANGE[1]}.")
         if self.fps is not None and self.fps < 1:
@@ -74,7 +79,7 @@ class Options:
         if self.has_filter:
             assert self.filter_grade is not None
             data["filter"] = [self.filter_name, fingerprint(self.filter_grade)]
-        for name in _ignored_fields(self.mode):
+        for name in _ignored_fields(self.mode, self.model):
             del data[name]
         blob = json.dumps(data, sort_keys=True)
         return hashlib.sha256(blob.encode()).hexdigest()[:16]
@@ -85,8 +90,10 @@ def _effective_encoder(options: Options) -> str:
     return encode.backend(options)
 
 
-def _ignored_fields(mode: str) -> tuple[str, ...]:
-    return ("preset",) if mode == "ai" else ("scale", "model")
+def _ignored_fields(mode: str, model: str = "rapido") -> tuple[str, ...]:
+    if mode != "ai":
+        return ("scale", "model", "ia_mix")
+    return ("preset",) if model == "rapido" else ("preset", "ia_mix")
 
 
 def _check(flag: str, value: object, allowed: tuple) -> None:

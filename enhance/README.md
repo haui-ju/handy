@@ -22,7 +22,8 @@ Códigos de salida: `0` bien, `1` hubo archivos fallidos, `2` argumentos inváli
 | `--stabilize` | bandera | apagado | Estabiliza (solo `clean`, vidstab de 2 pasadas). Recorta un poco el encuadre. Será alias de `--estabilizar normal` |
 | `--estabilizar [<f>]` | `suave`, `normal`, `fuerte`, `tripode`; sin valor = `normal` | apagado | Estabiliza en todos los modos. `suave` deja pasar paneos, `fuerte` da cámara de estabilizador, `tripode` fija el encuadre (recorta mucho si hay paneos). Ponlo después de `<entrada> <salida>` |
 | `--scale <n>` | `2`, `3`, `4` | `2` | Factor de escala (modo `ai`). Tope: 3840 px de lado largo (se reduce el factor y se avisa) |
-| `--model <m>` | `fast`, `quality` | `fast` | `fast` = `realesr-animevideov3`. `quality` = `realesrgan-x4plus` (~10x más lento; para fotos o clips cortos) |
+| `--model <m>` | `rapido`, `fast`, `quality` | `rapido` | `rapido` = IA en streaming con OpenVINO (ver "Motor rápido"; solo x2 y video; si falta OpenVINO usa `fast` y avisa). `fast` = `realesr-animevideov3` por ncnn a resolución completa. `quality` = `realesrgan-x4plus` (~10x más lento; para fotos o clips cortos) |
+| `--ia-mezcla <n>` | 0–100 | `50` | Solo `rapido`: cuánto pesa la IA frente al escalado normal. Menos = más natural, más = más detalle (y más aspecto de pintura) |
 | `--fps <n>` | entero (máx. 120) | sin cambio | Interpola cuadros con RIFE, con cualquier modo. Se omite si ya tiene `n` fps o más |
 | `--filtro [<nombre>]` | un filtro de `filtros/` | sin filtro | Look de color. Sin valor: crea vistas previas y te deja elegir. `normal` = sin cambios |
 | `--crf <n>` | 0–51 | `18` | Calidad del encode final (menor es mejor y pesa más) |
@@ -185,6 +186,10 @@ Extraer todos los cuadros de un video largo llenaría el disco: 40 s a 30 fps so
  video de 40 s  →  5 tramos de 10 s ... (el tamaño es CHUNK_SECONDS en enhancer/frames.py)
  [1][2][3] ✗ Ctrl+C      repites el comando → retoma en el [3] (el tramo a medias se rehace entero)
 ```
+
+### Motor rápido (`--model rapido`, por defecto en `ai`)
+
+Un video de 56 s (592x1280, 1684 cuadros) con `--filtro invierno --estabilizar suave` tarda unos 2,5 a 4 min, en vez de ~34 min con `fast`. Cómo: no escribe PNG. Un ffmpeg de CPU decodifica, estabiliza y aplica el filtro; Python pasa a la GPU (OpenVINO, INT8) la mitad de la resolución, la red `realesr-animevideov3` la agranda x4 y un segundo ffmpeg la mezcla (50 % por defecto, `--ia-mezcla`) con el original escalado x2 con lanczos (así no queda aspecto de cera) y codifica con la GPU. Trabaja en tramos de 15 s (dos a la vez) que se unen al final: Ctrl+C conserva los terminados. Un perro guardián aborta con un error claro si una tubería se detiene. La primera vez con un tamaño nuevo construye y cuantiza la red (~40 s, queda en `vendor/models/openvino/`). `./install.sh` instala OpenVINO, NNCF y los pesos oficiales.
 
 ### El modelo de IA (Real-ESRGAN)
 

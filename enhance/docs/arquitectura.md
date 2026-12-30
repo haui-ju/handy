@@ -35,7 +35,8 @@ Opciones de la v1:
 | `--preset` | `light`, `medium`, `strong` (intensidad del modo clean) | `medium` |
 | `--estabilizar` | `suave`, `normal`, `fuerte`, `tripode`; sin valor = `normal` (cualquier modo; `--stabilize` es su alias). `tripode` recorta mucho si hay paneos | apagado |
 | `--scale` | `2`, `3`, `4` (modo ai) | `2` |
-| `--model` | `fast` (realesr-animevideov3), `quality` (realesrgan-x4plus) | `fast` |
+| `--model` | `rapido` (streaming OpenVINO, `enhancer/stream.py` y `ai_openvino.py`), `fast` (realesr-animevideov3 ncnn), `quality` (realesrgan-x4plus) | `rapido` |
+| `--ia-mezcla` | 0–100 (peso de la IA en `rapido`) | `50` |
 | `--fps` | entero, p. ej. `60` | sin cambio |
 | `--crf` | 0–51 (calidad del encode final, menor es mejor) | `18` |
 | `--dry-run` | bandera: muestra el plan y la estimación sin procesar | apagado |

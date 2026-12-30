@@ -1,0 +1,731 @@
+"""Streaming engine of `--model rapido`: decode -> AI -> encode without frames on disk.
+
+Per segment (about 15 s) two ffmpeg processes and Python in the middle:
+
+    P1 (CPU): decode, stabilize, filter  --rgb24, half size-->  [Python: AI engine]  --+
+        |                                                                              v
+        +--yuv420p10le, full size--> [Python: bounded queue] -------------------->  PF (GPU):
+                                                         lanczos(source) blended with the AI
+                                                         output, then hevc_vaapi -> part_N.mp4
+
+Finished parts are joined with `-c copy` and the original audio (`frames.concat`), so Ctrl+C
+keeps every completed segment and memory stays bounded.
+
+Robustness (a prototype once hung for two hours): one thread per pipe, bounded queues whose
+`put`/`get` look at the abort event, stderr always drained, a watchdog that aborts on
+cancellation, on a child exiting badly and on lack of progress, and every child in its own
+process group so nothing survives an abort.
+"""
+from __future__ import annotations
+
+import dataclasses
+import fcntl
+import os
+import queue
+import threading
+import time
+from collections import deque
+from collections.abc import Callable, Iterable, Iterator
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Protocol
+
+import numpy as np
+
+from enhancer import encode, frames, stabilize, tools
+from enhancer.grading import Graph, Share, build_share, ffmpeg_args, lut, share_scope
+from enhancer.probe import MediaInfo
+from enhancer.stages.base import FALLBACK_NOTE, Progress, StageContext
+
+SEGMENT_SECONDS = 15.0
+STALL_SECONDS = 120.0             # no frame written to the encoder for this long -> abort
+STALL_ENV = "ENHANCE_STALL_SECONDS"
+SEGMENT_WORKERS = 2               # segments in flight: CPU decode of one overlaps the AI of another
+WORKERS_ENV = "ENHANCE_SEGMENT_WORKERS"
+POLL = 0.2
+AI_QUEUE = 8
+SOURCE_QUEUE_BYTES = 256 * 1024 * 1024
+SOURCE_QUEUE_MIN, SOURCE_QUEUE_MAX = 24, 96
+PIPE_BYTES = 4 * 1024 * 1024
+BLEND_FORMAT = "gbrp"
+SEEK_MARGIN = 0.25
+STEP_STREAM = "escalar con IA"
+STEP_LOAD = "cargando modelo IA"
+PARTS_DIR = "stream"
+STDERR_KEEP = 40                  # lines of ffmpeg stderr kept for the error message
+JOIN_SECONDS = 10.0
+ABORT = object()
+
+
+class StreamError(Exception):
+    """The pipeline failed (Spanish message, includes the ffmpeg stderr tail)."""
+
+    def __init__(self, message: str, *, encoder_failed: bool = False) -> None:
+        super().__init__(message)
+        self.encoder_failed = encoder_failed
+
+
+class Engine(Protocol):
+    """AI side of the pipe: uint8 frames [H, W, 3] in, uint8 frames [H', W', 3] out, in order."""
+
+    shape: tuple[int, int]          # (height, width) of the input frames
+    out_shape: tuple[int, int]      # (height, width) of the output frames
+
+    def infer_stream(self, frames: Iterable[np.ndarray]) -> Iterator[np.ndarray]: ...
+
+
+class IdentityEngine:
+    """No AI (`--ia-mezcla 0`): frames pass through unchanged."""
+
+    def __init__(self, height: int, width: int) -> None:
+        self.shape = self.out_shape = (height, width)
+
+    def infer_stream(self, frames: Iterable[np.ndarray]) -> Iterator[np.ndarray]:
+        yield from frames
+
+
+# --- Geometry and commands ----------------------------------------------------------------
+@dataclass(frozen=True)
+class Geometry:
+    """Sizes (width, height) of every stage of the pipe for one video."""
+
+    source: tuple[int, int]
+    ai_in: tuple[int, int]
+    ai_out: tuple[int, int]
+    out: tuple[int, int]
+    mix: int                        # AI weight, 0..100
+
+    @property
+    def source_bytes(self) -> int:
+        return self.source[0] * self.source[1] * 3        # yuv420p10le
+
+    @property
+    def ai_in_bytes(self) -> int:
+        return self.ai_in[0] * self.ai_in[1] * 3          # rgb24
+
+    @property
+    def blends(self) -> bool:
+        return 0 < self.mix < 100
+
+
+def even(value: float, minimum: int = 16) -> int:
+    return max(minimum, int(round(value / 2)) * 2)
+
+
+def ai_input_size(width: int, height: int) -> tuple[int, int]:
+    """Half of the source (even): the network enlarges x4, the final picture is x2."""
+    return even(width / 2), even(height / 2)
+
+
+def geometry(width: int, height: int, out: tuple[int, int], mix: int,
+             ai_scale: int = 4) -> Geometry:
+    """Pipe sizes for a (displayed) source of width x height and a final size `out`."""
+    if mix == 0:                    # no AI: the "AI" stream is the source itself
+        return Geometry((width, height), (width, height), (width, height), out, mix)
+    aw, ah = ai_input_size(width, height)
+    return Geometry((width, height), (aw, ah), (aw * ai_scale, ah * ai_scale), out, mix)
+
+
+def pipeline_chain(steps: list[str]) -> str:
+    return ",".join(s for s in steps if s)
+
+
+def p1_command(src: Path, geo: Geometry, *, seek: float, frames: int, steps: list[str],
+               hardware: list[str], source_fd: int | None) -> list[str | Path]:
+    """ffmpeg that decodes and prepares the segment and writes the raw streams.
+
+    `steps` is the per-frame chain (fps, stabilization, filter). The AI stream goes to stdout;
+    the full-size source goes to `source_fd` when the output blends it.
+    """
+    head = pipeline_chain([*steps, "format=yuv420p10le"])
+    if geo.mix == 0:
+        graph = f"[0:v]{head},format=rgb24[sai]"
+        maps = ["-map", "[sai]"]
+    else:
+        ai = f"scale={geo.ai_in[0]}:{geo.ai_in[1]}:flags=area,format=rgb24[sai]"
+        if geo.mix == 100:
+            graph = f"[0:v]{head},{ai}"
+            maps = ["-map", "[sai]"]
+        else:
+            graph = f"[0:v]{head}[sg];[sg]split[sa][sb];[sa]{ai};[sb]null[ss]"
+            maps = ["-map", "[sai]"]
+    cmd: list[str | Path] = [tools.find("ffmpeg"), "-v", "error", "-nostdin", "-y", *hardware,
+                             "-ss", f"{seek:.6f}", "-i", src.resolve(), "-an", "-sn",
+                             "-filter_complex", graph, *maps, "-frames:v", str(frames),
+                             "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"]
+    if geo.blends:
+        assert source_fd is not None
+        cmd += ["-map", "[ss]", "-frames:v", str(frames), "-f", "rawvideo",
+                "-pix_fmt", "yuv420p10le", f"pipe:{source_fd}"]
+    return cmd
+
+
+def pf_command(part: Path, geo: Geometry, rate: str, options: Any, *,
+               source_fd: int | None) -> list[str | Path]:
+    """ffmpeg that blends the AI output with the lanczos source and encodes the segment."""
+    opts = encode.effective(options)
+    ow, oh = geo.out
+    lanczos = f"scale={ow}:{oh}:flags=lanczos"
+    raw = ["-f", "rawvideo", "-r", rate]
+    aw, ah = geo.ai_out
+    if geo.blends:
+        assert source_fd is not None
+        sw, sh = geo.source
+        inputs = [*raw, "-pix_fmt", "yuv420p10le", "-s", f"{sw}x{sh}", "-i", f"pipe:{source_fd}",
+                  *raw, "-pix_fmt", "rgb24", "-s", f"{aw}x{ah}", "-i", "pipe:0"]
+        ai = f"{lanczos}," if (aw, ah) != (ow, oh) else ""
+        body = (f"[0:v]{lanczos},format={BLEND_FORMAT}[fs];[1:v]{ai}format={BLEND_FORMAT}[fa];"
+                f"[fs][fa]blend=all_mode=normal:all_opacity={geo.mix / 100:.4f}")
+    else:
+        inputs = [*raw, "-pix_fmt", "rgb24", "-s", f"{aw}x{ah}", "-i", "pipe:0"]
+        body = f"[0:v]{lanczos}" if (aw, ah) != (ow, oh) else "[0:v]null"
+    graph = f"{encode.video_filter(body, opts)}[fv]"
+    return [tools.find("ffmpeg"), "-v", "error", "-nostdin", "-y", *encode.device_args(opts),
+            *inputs, "-filter_complex", graph, "-map", "[fv]", "-an",
+            *encode.video_args(opts), "-r", rate, "-metadata:s:v", "rotate=0", part.resolve()]
+
+
+# --- Segment run --------------------------------------------------------------------------
+@dataclass
+class SegmentStats:
+    frames: int = 0
+    seconds: float = 0.0
+    ai_starved: float = 0.0         # AI thread waiting for decoded frames (decode is the limit)
+    ai_blocked: float = 0.0         # AI thread waiting to hand frames to the encoder
+    infer_seconds: float = 0.0
+    notes: list[str] = field(default_factory=list)
+
+
+def _tune_pipe(fd: int) -> None:
+    try:
+        fcntl.fcntl(fd, 1031, PIPE_BYTES)       # F_SETPIPE_SZ; a smaller pipe still works
+    except OSError:
+        pass
+
+
+def _read_exact(handle: Any, view: memoryview) -> int:
+    got = 0
+    while got < len(view):
+        count = handle.readinto(view[got:])
+        if not count:
+            break
+        got += count
+    return got
+
+
+def _write_all(handle: Any, data: Any) -> None:
+    view = memoryview(data).cast("B")
+    while len(view):
+        written = handle.write(view)
+        if not written:
+            raise BrokenPipeError
+        view = view[written:]
+
+
+def _put(q: queue.Queue, item: Any, abort: threading.Event) -> bool:
+    while not abort.is_set():
+        try:
+            q.put(item, timeout=POLL)
+            return True
+        except queue.Full:
+            continue
+    return False
+
+
+def _get(q: queue.Queue, abort: threading.Event) -> Any:
+    while not abort.is_set():
+        try:
+            return q.get(timeout=POLL)
+        except queue.Empty:
+            continue
+    return ABORT
+
+
+def stall_seconds() -> float:
+    try:
+        return float(os.environ.get(STALL_ENV, STALL_SECONDS))
+    except ValueError:
+        return STALL_SECONDS
+
+
+class _Segment:
+    """One P1 + PF run with its threads; `run()` returns the stats or raises."""
+
+    def __init__(self, p1: list[str | Path], pf: list[str | Path], geo: Geometry, engine: Engine,
+                 source_fds: tuple[int, int, int, int] | None, cancel: threading.Event,
+                 on_frames: Callable[[int], None], stall: float, cwd: Path | None) -> None:
+        self.p1_cmd, self.pf_cmd, self.geo, self.engine = p1, pf, geo, engine
+        self.fds = source_fds             # (src_r, src_w, fin_r, fin_w) or None
+        self.open_fds = set(source_fds or ())     # fds this object must still close
+        self.cancel, self.on_frames, self.stall, self.cwd = cancel, on_frames, stall, cwd
+        self.abort = threading.Event()
+        self.errors: list[str] = []
+        self.stats = SegmentStats()
+        self.written = 0
+        self.threads: list[threading.Thread] = []
+        self.err_tail: dict[str, deque[str]] = {"P1": deque(maxlen=STDERR_KEEP),
+                                                "PF": deque(maxlen=STDERR_KEEP)}
+        self.procs: dict[str, Any] = {}
+        self.culprit: str | None = None
+
+    # -- helpers ------------------------------------------------------------------------
+    def _thread(self, target: Callable[[], None], name: str) -> None:
+        def guarded() -> None:
+            try:
+                target()
+            except Exception as exc:  # noqa: BLE001 - reported through the watchdog
+                self._fail(f"{name}: {exc}")
+        thread = threading.Thread(target=guarded, name=name, daemon=True)
+        self.threads.append(thread)
+        thread.start()
+
+    def _fail(self, message: str) -> None:
+        self.errors.append(message)
+        self.abort.set()
+
+    def _drain_stderr(self, key: str) -> None:
+        stream = self.procs[key].stderr
+        for raw in iter(stream.readline, b""):
+            self.err_tail[key].append(raw.decode(errors="replace").rstrip())
+
+    # -- workers ------------------------------------------------------------------------
+    def _ai_reader(self, handle: Any, ai_in: queue.Queue) -> None:
+        shape = (self.geo.ai_in[1], self.geo.ai_in[0], 3)
+        while not self.abort.is_set():
+            frame = np.empty(shape, np.uint8)
+            got = _read_exact(handle, memoryview(frame).cast("B"))
+            if got < frame.nbytes:
+                if got:
+                    raise StreamError("P1 cortó un cuadro a medias")
+                break
+            if not _put(ai_in, frame, self.abort):
+                return
+        _put(ai_in, None, self.abort)
+
+    def _infer(self, ai_in: queue.Queue, ai_out: queue.Queue) -> None:
+        stats = self.stats
+        started = time.monotonic()
+
+        def frames() -> Iterator[np.ndarray]:
+            while True:
+                waited = time.monotonic()
+                item = _get(ai_in, self.abort)
+                stats.ai_starved += time.monotonic() - waited
+                if item is ABORT or item is None:
+                    return
+                yield item
+
+        for out in self.engine.infer_stream(frames()):
+            handed = time.monotonic()
+            ok = _put(ai_out, out, self.abort)
+            stats.ai_blocked += time.monotonic() - handed
+            if not ok:
+                return
+        stats.infer_seconds = time.monotonic() - started
+        _put(ai_out, None, self.abort)
+
+    def _ai_writer(self, handle: Any, ai_out: queue.Queue) -> None:
+        try:
+            while True:
+                item = _get(ai_out, self.abort)
+                if item is ABORT:
+                    return
+                if item is None:
+                    break
+                try:
+                    _write_all(handle, item)
+                except (BrokenPipeError, OSError):
+                    return                        # PF died: the watchdog reports why
+                self.written += 1
+        finally:
+            try:
+                handle.close()
+            except OSError:
+                pass
+
+    def _source_reader(self, handle: Any, relay: queue.Queue) -> None:
+        size = self.geo.source_bytes
+        while not self.abort.is_set():
+            buffer = bytearray(size)
+            got = _read_exact(handle, memoryview(buffer))
+            if got < size:
+                if got:
+                    raise StreamError("P1 cortó un cuadro de la fuente a medias")
+                break
+            if not _put(relay, buffer, self.abort):
+                return
+        _put(relay, None, self.abort)
+
+    def _source_writer(self, handle: Any, relay: queue.Queue) -> None:
+        try:
+            while True:
+                item = _get(relay, self.abort)
+                if item is ABORT:
+                    return
+                if item is None:
+                    break
+                try:
+                    _write_all(handle, item)
+                except (BrokenPipeError, OSError):
+                    return
+        finally:
+            try:
+                handle.close()
+            except OSError:
+                pass
+
+    # -- run ----------------------------------------------------------------------------
+    def run(self) -> SegmentStats:
+        started = time.monotonic()
+        try:
+            self._start()
+            self._watch()
+        finally:
+            self._cleanup()
+        self.stats.seconds = time.monotonic() - started
+        self.stats.frames = self.written
+        return self.stats
+
+    def _start(self) -> None:
+        fds = self.fds
+        extra1 = (fds[1],) if fds else ()
+        extra2 = (fds[2],) if fds else ()
+        self.procs["P1"] = tools.spawn(self.p1_cmd, stdout=-1, pass_fds=extra1, cwd=self.cwd)
+        try:
+            self.procs["PF"] = tools.spawn(self.pf_cmd, stdin=-1, pass_fds=extra2, cwd=self.cwd)
+        finally:
+            if fds:                                 # the children own these ends now
+                self._close_fd(fds[1])
+                self._close_fd(fds[2])
+        p1, pf = self.procs["P1"], self.procs["PF"]
+        _tune_pipe(p1.stdout.fileno())
+        _tune_pipe(pf.stdin.fileno())
+        ai_in: queue.Queue = queue.Queue(AI_QUEUE)
+        ai_out: queue.Queue = queue.Queue(AI_QUEUE)
+        self._thread(lambda: self._drain_stderr("P1"), "stderr-P1")
+        self._thread(lambda: self._drain_stderr("PF"), "stderr-PF")
+        self._thread(lambda: self._ai_reader(p1.stdout, ai_in), "lector-IA")
+        self._thread(lambda: self._infer(ai_in, ai_out), "inferencia")
+        self._thread(lambda: self._ai_writer(pf.stdin, ai_out), "escritor-IA")
+        if fds:
+            capacity = max(SOURCE_QUEUE_MIN, min(SOURCE_QUEUE_MAX,
+                                                 SOURCE_QUEUE_BYTES // self.geo.source_bytes))
+            relay: queue.Queue = queue.Queue(capacity)
+            reader = os.fdopen(fds[0], "rb", buffering=0)
+            writer = os.fdopen(fds[3], "wb", buffering=0)
+            self.open_fds -= {fds[0], fds[3]}           # the file objects close them
+            self._thread(lambda: self._source_reader(reader, relay), "lector-fuente")
+            self._thread(lambda: self._source_writer(writer, relay), "escritor-fuente")
+
+    def _watch(self) -> None:
+        p1, pf = self.procs["P1"], self.procs["PF"]
+        last, moved = -1, time.monotonic()
+        while True:
+            if self.cancel.is_set():
+                self.abort.set()
+                raise tools.Cancelled()
+            if self.errors:
+                self._raise("falló la tubería: " + "; ".join(self.errors))
+            codes = {"P1": p1.poll(), "PF": pf.poll()}
+            for name, code in codes.items():
+                if code not in (None, 0):
+                    self.culprit = name
+                    self._raise(f"ffmpeg ({name}) terminó con el código {code}")
+            if codes["PF"] == 0:
+                break
+            now = time.monotonic()
+            if self.written != last:
+                last, moved = self.written, now
+                self.on_frames(self.written)
+            elif now - moved > self.stall:
+                self._raise(f"sin avance durante {self.stall:.0f} s (tubería detenida)")
+            time.sleep(POLL)
+        deadline = time.monotonic() + JOIN_SECONDS
+        for thread in self.threads:
+            thread.join(max(0.0, deadline - time.monotonic()))
+        code = p1.poll()
+        if code is None:
+            try:
+                code = p1.wait(timeout=JOIN_SECONDS)
+            except Exception:  # noqa: BLE001
+                self.culprit = "P1"
+                self._raise("ffmpeg (P1) no terminó tras el final del tramo")
+        if code != 0:
+            self.culprit = "P1"
+            self._raise(f"ffmpeg (P1) terminó con el código {code}")
+        if self.errors:
+            self._raise("falló la tubería: " + "; ".join(self.errors))
+        self.on_frames(self.written)
+
+    def _raise(self, message: str) -> None:
+        self.abort.set()
+        for proc in self.procs.values():
+            tools.terminate(proc, grace=2.0)
+        for thread in self.threads:
+            thread.join(2.0)
+        details = []
+        for name in ("P1", "PF"):
+            tail = "\n".join(self.err_tail[name])
+            if tail:
+                details.append(f"--- stderr de ffmpeg {name} ---\n{tail}")
+        raise StreamError("\n".join([message, *details]),
+                          encoder_failed=self.culprit == "PF" and not self.err_tail["P1"])
+
+    def _cleanup(self) -> None:
+        self.abort.set()
+        for proc in self.procs.values():
+            tools.terminate(proc, grace=2.0)
+            for handle in (proc.stdout, proc.stdin, proc.stderr):
+                try:
+                    if handle:
+                        handle.close()
+                except OSError:
+                    pass
+        for thread in self.threads:
+            thread.join(JOIN_SECONDS)
+        for fd in list(self.open_fds):
+            self._close_fd(fd)
+
+    def _close_fd(self, fd: int) -> None:
+        if fd in self.open_fds:
+            self.open_fds.discard(fd)
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+
+def run_segment(p1: list[str | Path], pf: list[str | Path], geo: Geometry, engine: Engine,
+                fds: tuple[int, int, int, int] | None, cancel: threading.Event,
+                on_frames: Callable[[int], None], *, stall: float | None = None,
+                cwd: Path | None = None) -> SegmentStats:
+    """Run one segment's two processes and the Python relay; raises StreamError/Cancelled."""
+    return _Segment(p1, pf, geo, engine, fds, cancel, on_frames,
+                    stall if stall is not None else stall_seconds(), cwd).run()
+
+
+def make_pipes() -> tuple[int, int, int, int]:
+    """Pipes (src_r, src_w, fin_r, fin_w): P1 -> src_w, Python src_r -> fin_w, PF reads fin_r."""
+    src_r, src_w = os.pipe()
+    fin_r, fin_w = os.pipe()
+    for fd in (src_r, src_w, fin_r, fin_w):
+        _tune_pipe(fd)
+    return src_r, src_w, fin_r, fin_w
+
+
+# --- Whole video --------------------------------------------------------------------------
+def graph_for(ctx: StageContext) -> Graph | None:
+    """The part of the filter this stage applies (whole filter when nothing else absorbs it)."""
+    share: Share | None = ctx.share
+    if share is None:
+        return None
+    baked = None
+    try:
+        baked = lut.prepare(share.grade, share.measured, share_scope(share), ctx.workdir, ctx.run)
+    except tools.Cancelled:
+        raise
+    except Exception:  # noqa: BLE001 - the live chain gives the same picture, only slower
+        baked = None
+    from enhancer import vulkan
+    graph = build_share(share, vulkan=vulkan.available(), baked=baked)
+    return graph if graph.chain else None
+
+
+def part_path(workdir: Path, index: int) -> Path:
+    return workdir / PARTS_DIR / f"part_{index}.mp4"
+
+
+def is_done(part: Path) -> bool:
+    return part.with_suffix(".done").exists() and part.exists()
+
+
+class _Either:
+    """Cancel event seen by the workers: the user cancelled or a sibling segment failed."""
+
+    def __init__(self, cancel: threading.Event, failed: threading.Event) -> None:
+        self._cancel, self._failed = cancel, failed
+
+    def is_set(self) -> bool:
+        return self._cancel.is_set() or self._failed.is_set()
+
+
+def segment_workers() -> int:
+    try:
+        return max(1, int(os.environ.get(WORKERS_ENV, SEGMENT_WORKERS)))
+    except ValueError:
+        return SEGMENT_WORKERS
+
+
+def process(src: Path, dst: Path, info: MediaInfo, ctx: StageContext,
+            engine: Engine, geo: Geometry, *, segment_seconds: float = SEGMENT_SECONDS,
+            stabilizer: Any = None, stall: float | None = None,
+            workers: int | None = None) -> int:
+    """Run every pending segment and join them into `dst`; return the frames produced now.
+
+    `workers` segments run at the same time (the CPU side of one segment decodes and filters
+    while another one is in the AI and the encoder). `stabilizer` comes from
+    `frames.prepare_stabilizer` (None: no stabilization).
+    """
+    fps = info.fps or 1.0
+    src, dst = src.resolve(), dst.resolve()       # children may run in another cwd
+    ctx = dataclasses.replace(ctx, workdir=ctx.workdir.resolve())
+    chunks = frames.plan_chunks(info, segment_seconds)
+    parts = [part_path(ctx.workdir, c.index) for c in chunks]
+    graph = graph_for(ctx)
+    hardware = ffmpeg_args(graph)[0] if graph else []
+    finished = {c.index for c, p in zip(chunks, parts, strict=True) if is_done(p)}
+    if finished:
+        word = "tramo" if len(finished) == 1 else "tramos"
+        ctx.report(Progress(STEP_STREAM, None, reused=tuple(sorted(i + 1 for i in finished)),
+                            note=(f"{word} {frames.chunk_ranges([i + 1 for i in finished])} "
+                                  f"{'reutilizado' if len(finished) == 1 else 'reutilizados'} "
+                                  "de una corrida anterior")))
+    (ctx.workdir / PARTS_DIR).mkdir(parents=True, exist_ok=True)
+    counts = {c.index: frames.frame_span(c, fps)[1] for c in chunks}
+    live = {c.index: 0 for c in chunks}
+    failed = threading.Event()
+    gate = _Either(ctx.cancel, failed)
+    errors: list[BaseException] = []
+    produced = 0
+
+    def work(chunk: Any, part: Path) -> SegmentStats:
+        def on_frames(done: int) -> None:
+            live[chunk.index] = done
+        return _segment(src, chunk, part, info, ctx, engine, geo, graph, hardware, stabilizer,
+                        stall, gate, on_frames)
+
+    def report() -> None:
+        done = sum(counts[i] if i in finished else min(live[i], counts[i]) for i in counts)
+        current = next((c for c in chunks if c.index not in finished), chunks[-1])
+        total = sum(counts.values())
+        ctx.report(Progress(STEP_STREAM, done / max(1, total), chunk=(current.index + 1,
+                                                                      len(chunks)),
+                            chunk_span=(current.start, current.start + current.duration),
+                            done=done, total=total))
+
+    pending = [(c, p) for c, p in zip(chunks, parts, strict=True) if c.index not in finished]
+    report()
+    with ThreadPoolExecutor(max_workers=workers or segment_workers()) as pool:
+        futures = {pool.submit(work, c, p): c for c, p in pending}
+        try:
+            while futures:
+                done, _ = wait(futures, timeout=0.5, return_when=FIRST_COMPLETED)
+                for future in done:
+                    chunk = futures.pop(future)
+                    error = future.exception()
+                    if error is not None:
+                        errors.append(error)
+                        failed.set()
+                        continue
+                    stats = future.result()
+                    produced += stats.frames
+                    finished.add(chunk.index)
+                    ctx.report(Progress(STEP_STREAM, None, note=_note(
+                        chunk.index + 1, len(chunks), stats)))
+                report()
+        finally:
+            failed.set()                    # on any exit the rest of the workers stop
+    if ctx.cancel.is_set():
+        raise tools.Cancelled()
+    if errors:
+        raise next((e for e in errors if not isinstance(e, tools.Cancelled)), errors[0])
+    ctx.report(Progress(frames.STEP_CONCAT, 1.0))
+    frames.concat(parts, src, info, dst, ctx)
+    return produced
+
+
+def _segment(src: Path, chunk: Any, part: Path, info: MediaInfo, ctx: StageContext,
+             engine: Engine, geo: Geometry, graph: Graph | None, hardware: list[str],
+             stabilizer: Any, stall: float | None, cancel: Any,
+             on_frames: Callable[[int], None]) -> SegmentStats:
+    fps = info.fps or 1.0
+    first, count = frames.frame_span(chunk, fps)
+    rate = frames.rate(fps)
+    steps, cwd, decode_first, wanted = [f"fps={rate}"], None, first, count
+    if stabilizer:
+        plan = stabilize.plan_chunk(first, count, stabilizer.total, stabilizer.strength)
+        cwd = ctx.workdir / PARTS_DIR
+        piece = stabilize.slice_trf(stabilizer.trf, cwd / f"c{first}.trf", plan,
+                                    stabilizer.strength, stabilizer.total)
+        # bilinear looks the same as bicubic here and costs about a third (lab measurements)
+        steps.append(stabilize.chunk_filter(Path(piece.name), plan, stabilizer.strength,
+                                            stabilizer.zoom).replace("interpol=bicubic",
+                                                                     "interpol=bilinear"))
+        decode_first, wanted = plan.decode_first, plan.count
+    if graph:
+        steps.append(graph.chain)
+    seek = max(0.0, (decode_first - SEEK_MARGIN) / fps)
+    for stale in (part, part.with_suffix(".done")):
+        stale.unlink(missing_ok=True)
+    tmp = part.with_name(f"{part.stem}.part{part.suffix}")
+    stats = _attempt(src, tmp, geo, engine, ctx, rate, seek, wanted, steps, hardware, cwd,
+                     on_frames, stall, cancel)
+    tmp.replace(part)
+    part.with_suffix(".done").touch()
+    if cwd:
+        (cwd / f"c{first}.trf").unlink(missing_ok=True)
+    return stats
+
+
+def _attempt(src: Path, tmp: Path, geo: Geometry, engine: Engine, ctx: StageContext, rate: str,
+             seek: float, wanted: int, steps: list[str], hardware: list[str], cwd: Path | None,
+             report: Callable[[int], None], stall: float | None, cancel: Any) -> SegmentStats:
+    """Run one segment; if the hardware encoder breaks, repeat it once on the CPU."""
+    for attempt in (1, 2):
+        was_hw = encode.backend(ctx.options) == "hw"
+        fds = make_pipes() if geo.blends else None
+        p1 = p1_command(src, geo, seek=seek, frames=wanted, steps=steps, hardware=hardware,
+                        source_fd=fds[1] if fds else None)
+        pf = pf_command(tmp, geo, rate, ctx.options, source_fd=fds[2] if fds else None)
+        try:
+            started = time.monotonic()
+            stats = run_segment(p1, pf, geo, engine, fds, cancel, report, stall=stall,
+                                cwd=cwd)
+            ctx.trace.command([str(c) for c in p1], stats.seconds, 0, "")
+            ctx.trace.command([str(c) for c in pf], time.monotonic() - started, 0, "")
+            return stats
+        except StreamError as exc:
+            ctx.trace.command([str(c) for c in pf], 0.0, 1, str(exc))
+            if attempt == 2 or not exc.encoder_failed or not was_hw:
+                raise
+            encode.mark_hw_failed()
+            ctx.report(Progress(STEP_STREAM, None, note=FALLBACK_NOTE))
+        except tools.Cancelled:
+            ctx.trace.command([str(c) for c in pf], 0.0, None, "cancelado")
+            raise
+    raise AssertionError("unreachable")
+
+
+def _note(index: int, total: int, stats: SegmentStats) -> str:
+    rate = stats.frames / stats.seconds if stats.seconds else 0.0
+    active = max(0.0, stats.infer_seconds - stats.ai_starved - stats.ai_blocked)
+    return (f"tramo {index}/{total}: {stats.frames} cuadros en {stats.seconds:.1f} s "
+            f"({rate:.1f} cuadros/s) · IA activa {active:.1f} s, "
+            f"esperó decodificar {stats.ai_starved:.1f} s, "
+            f"esperó codificar {stats.ai_blocked:.1f} s")
+
+
+# --- OpenVINO engine factory ----------------------------------------------------------------
+def open_engine(src: Path, info: MediaInfo, ctx: StageContext, geo: Geometry) -> Engine:
+    """Build (or reuse from cache) the network for this size and compile it for the GPU."""
+    from enhancer import ai_openvino as ov
+    width, height = geo.ai_in
+    ctx.report(Progress(STEP_LOAD, None))
+    ctx.workdir.mkdir(parents=True, exist_ok=True)
+    raw = ctx.workdir / "calibration.raw"
+
+    def calibrate() -> np.ndarray:
+        ctx.report(Progress(STEP_LOAD, None, note="Preparando el modelo INT8 para este tamaño "
+                            "(solo la primera vez; unos 40 s)"))
+        ctx.run(ov.calibration_frames_command(src, raw, height, width, info.duration))
+        try:
+            return ov.load_calibration(raw, height, width)
+        finally:
+            raw.unlink(missing_ok=True)
+
+    xml, precision = ov.ensure_model(height, width, calibrate)
+    if precision == "fp16":
+        ctx.report(Progress(STEP_LOAD, None, note="Modelo en FP16 (más lento): falta NNCF o falló "
+                            "la cuantización INT8"))
+    return ov.OpenVinoEngine(xml, height, width)

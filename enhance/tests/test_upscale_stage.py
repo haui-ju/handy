@@ -44,8 +44,8 @@ real_find = tools.find
 
 
 def ctx_for(tmp_path, **opts) -> StageContext:
-    return StageContext(Options(mode="ai", **opts), tmp_path / "w", threading.Event(),
-                        lambda *_: None)
+    options = Options(mode="ai", **{"model": "fast", **opts})
+    return StageContext(options, tmp_path / "w", threading.Event(), lambda *_: None)
 
 
 @needs_ffmpeg
@@ -123,7 +123,8 @@ def test_events_progress_up_to_total_per_chunk_and_commands_are_traced(
         def command(self, cmd, seconds, code, tail):
             commands.append((cmd[0], code))
 
-    ctx = StageContext(Options(mode="ai"), tmp_path / "w", threading.Event(), events.append, Spy())
+    ctx = StageContext(Options(mode="ai", model="fast"), tmp_path / "w", threading.Event(),
+                       events.append, Spy())
     UpscaleStage().run(video_progressive, tmp_path / "o.mp4", probe.probe(video_progressive), ctx)
     scale = [e for e in events if e.step == "escalar con IA"]
     assert scale[0].done == 0 and scale[-1].done == scale[-1].total == 50
@@ -140,7 +141,7 @@ def test_reduced_factor_is_a_note(monkeypatch, media_dir, tmp_path):
     tools.run([tools.find("ffmpeg"), "-v", "error", "-y", "-f", "lavfi", "-i",
                "testsrc=s=1600x100:d=1", "-frames:v", "1", src], cancel=threading.Event())
     events: list = []
-    ctx = StageContext(Options(mode="ai", scale=4), tmp_path / "w", threading.Event(),
+    ctx = StageContext(Options(mode="ai", model="fast", scale=4), tmp_path / "w", threading.Event(),
                        events.append)
     UpscaleStage().run(src, tmp_path / "o.png", probe.probe(src), ctx)
     assert any(e.note and "x2" in e.note for e in events)

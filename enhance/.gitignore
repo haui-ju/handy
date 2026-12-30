@@ -6,3 +6,7 @@ __pycache__/
 out/
 test-output/
 .venv/
+lab/work/
+lab/**/venv/
+lab/**/.venv/
+lab/**/models/

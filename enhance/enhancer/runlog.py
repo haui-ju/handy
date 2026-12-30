@@ -26,6 +26,7 @@ STEP_KINDS: dict[str, str] = {
     "extraer cuadros": "extraer",
     "orientar imagen": "extraer",
     "escalar con IA": "IA",
+    "cargando modelo IA": "modelo",
     "interpolar cuadros": "IA",
     "armar tramo": "codificar",
     "unir tramos y audio": "unir",
@@ -296,15 +297,28 @@ def environment_lines(stage_names: Sequence[str], options: Options) -> list[str]
              f"python: {_guard(lambda: doctor.check_python().detail)}",
              f"ffmpeg: {_guard(doctor.ffmpeg_version)}"]
     if "upscale" in stage_names:
-        binary = _guard(lambda: str(tools.find(upscale.BINARY)))
-        model = upscale.MODELS[options.model].name
-        lines.append(f"realesrgan: {binary} · modelo {model} x{options.scale}")
+        if options.model == "rapido":
+            lines.append(f"motor rápido: OpenVINO · {_guard(_openvino_text)} · "
+                         f"mezcla IA {options.ia_mix} %")
+        else:
+            binary = _guard(lambda: str(tools.find(upscale.BINARY)))
+            model = upscale.MODELS[options.model].name
+            lines.append(f"realesrgan: {binary} · modelo {model} x{options.scale}")
     if "interpolate" in stage_names:
         binary = _guard(lambda: str(tools.find(interpolate.BINARY)))
         lines.append(f"rife: {binary} · modelo {interpolate.MODEL}")
     if {"upscale", "interpolate"} & set(stage_names):
         lines.append(f"gpu: {_guard(doctor.gpu_names)}")
     return lines
+
+
+def _openvino_text() -> str:
+    from enhancer import ai_openvino
+    reason = ai_openvino.unavailable()
+    if reason:
+        return f"no disponible ({reason})"
+    import openvino
+    return f"openvino {openvino.__version__} en {ai_openvino.device_name()}"
 
 
 def _guard(probe: Callable[[], str]) -> str:
@@ -325,6 +339,8 @@ def _git_commit() -> str:
 def options_lines(options: Options) -> list[str]:
     """Effective options: only those that apply to the mode, plus the filter and its hash."""
     names = ["mode", "scale", "model"] if options.mode == "ai" else ["mode", "preset"]
+    if options.mode == "ai" and options.model == "rapido":
+        names.append("ia_mix")
     shown = {name: getattr(options, name) for name in names}
     shown["estabilizar"] = options.stabilize or "no"
     if options.fps is not None:

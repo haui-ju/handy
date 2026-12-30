@@ -11,10 +11,13 @@ dependencies = [
 
 [dependency-groups]
 dev = ["pytest>=8", "ruff"]
+# Motor rápido (--model rapido): OpenVINO en la GPU e INT8 con NNCF. Opcional: sin él se usa ncnn.
+openvino = ["openvino>=2026.1", "nncf>=3.0"]
 
 [tool.uv]
 # uv manages the environment and dependencies; the project is not built as a wheel.
 package = false
+default-groups = ["dev", "openvino"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
