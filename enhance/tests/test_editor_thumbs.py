@@ -97,3 +97,17 @@ def test_curve_values_round_trip() -> None:
 def values_chain(grade) -> str:
     from enhancer.grading import build_graph
     return build_graph(grade, None, vulkan=False).chain
+
+
+@needs_ffmpeg
+def test_thumbs_variant_values_replace_base(server: EditorServer) -> None:
+    full = {"curva": {"maestra": S_CURVE}}
+    _, data = thumbs(server, [{"id": "base"}, {"id": "full", "values": full},
+                              {"id": "same", "set": {"curva.maestra": S_CURVE}}])
+    assert jpeg(data["thumbs"]["full"]) == jpeg(data["thumbs"]["same"])
+    assert jpeg(data["thumbs"]["full"]) != jpeg(data["thumbs"]["base"])
+
+
+def test_thumbs_variant_values_must_be_object(server: EditorServer) -> None:
+    status, data = thumbs(server, [{"id": "a", "values": "no"}])
+    assert status == 422 and "bloque" in data["error"]

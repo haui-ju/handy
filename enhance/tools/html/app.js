@@ -177,7 +177,7 @@ let openPop = null;
 function closePop(restore = true) {
   if (!openPop) return;
   const { pop, trigger } = openPop;
-  pop.remove(); trigger.setAttribute("aria-expanded", "false");
+  pop.remove(); trigger.setAttribute("aria-expanded", "false"); openPop.cleanup?.();
   document.removeEventListener("pointerdown", openPop.outside, true);
   if (restore) trigger.focus();
   openPop = null;
@@ -268,6 +268,7 @@ function onValue(path, value) {
   setAt(state.values, path, value);
   refreshChrome();
   scheduleRender();
+  scheduleThumbRefresh();
 }
 function modMark(rowEl, path, field) { rowEl.dataset.mod = String(isModified(path, field)); }
 
@@ -328,28 +329,302 @@ function toggleRow(field, path) {
   return row;
 }
 
+// ------------------------------------------------------------------ miniaturas perezosas
+/** Caché de miniaturas del cliente: clave = cuadro | alto | valores resueltos (hash). */
+const thumbCache = new Map();
+const loaders = new Set();
+const THUMB_BATCH = 48, THUMB_CACHE_MAX = 1500;
+function hashText(s) { let h = 5381; for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) | 0; return (h >>> 0).toString(36); }
+/** variante = { values?, set? }: los valores completos de la miniatura (values reemplaza a los actuales). */
+function resolveVariant(variant) {
+  const values = clone(variant.values ?? state.values);
+  for (const [k, v] of Object.entries(variant.set || {})) setAt(values, k.split("."), v);
+  return values;
+}
+const thumbKey = (variant, size) => `${state.source?.version}|${size}|${hashText(JSON.stringify(resolveVariant(variant)))}`;
+function storeThumb(key, uri) {
+  thumbCache.set(key, uri);
+  if (thumbCache.size > THUMB_CACHE_MAX) thumbCache.delete(thumbCache.keys().next().value);
+}
+/** Pide ahora las miniaturas que faltan (una petición) y devuelve los data URI en el mismo orden. */
+async function getThumbsNow(variants, size) {
+  const keys = variants.map((v) => thumbKey(v, size));
+  const missing = keys.map((k, i) => i).filter((i) => !thumbCache.has(keys[i]));
+  if (missing.length) {
+    const out = await fetchThumbs(missing.map((i, n) => ({ id: String(n), ...variants[i] })), size, state.values);
+    missing.forEach((i, n) => { if (out[n]) storeThumb(keys[i], out[n]); });
+  }
+  return keys.map((k) => thumbCache.get(k) || null);
+}
+
+/** Carga solo las miniaturas visibles (IntersectionObserver), en lotes de a lo sumo 48. Cada <img> se
+ *  registra con `observe(img, () => variante)`; `refresh()` recalcula las claves (cuadro o valores nuevos). */
+function createThumbLoader({ root = null, size = 96 }) {
+  const cells = new Set(), visible = new Set(), waiting = new Map();
+  let timer = 0, busy = false, dead = false;
+  const show = (img, uri) => { img.src = uri; img.classList.remove("loading", "err"); };
+  const io = new IntersectionObserver((entries) => {
+    for (const e of entries) {
+      if (!e.isIntersecting) { visible.delete(e.target); continue; }
+      visible.add(e.target); want(e.target);
+    }
+  }, { root, rootMargin: "120px" });
+  function want(img) {
+    if (dead || !state.source || !state.values) return;
+    const variant = img._variant();
+    const key = thumbKey(variant, size);
+    img._key = key;
+    const hit = thumbCache.get(key);
+    if (hit) { show(img, hit); return; }
+    img.classList.add("loading");
+    if (!waiting.has(key)) waiting.set(key, { variant, imgs: new Set() });
+    waiting.get(key).imgs.add(img);
+    clearTimeout(timer); timer = setTimeout(flush, 60);
+  }
+  async function load(batch) {
+    try {
+      const out = await fetchThumbs(batch.map(([, e], i) => ({ id: String(i), ...e.variant })), size, state.values);
+      batch.forEach(([key, e], i) => {
+        if (!out[i]) return;
+        storeThumb(key, out[i]);
+        for (const img of e.imgs) if (img._key === key) show(img, out[i]);
+      });
+    } catch (err) {
+      if (batch.length > 1) {   // un valor roto no debe dejar sin miniatura a todo el lote
+        const half = batch.length >> 1;
+        await load(batch.slice(0, half)); await load(batch.slice(half));
+      } else for (const img of batch[0][1].imgs) { img.classList.remove("loading"); img.classList.add("err"); img.title = err.message; }
+    }
+  }
+  async function flush() {
+    if (dead || busy) return;
+    const batch = [];
+    for (const [key, entry] of waiting) {
+      if (![...entry.imgs].some((i) => visible.has(i))) { waiting.delete(key); continue; }
+      if (batch.length < THUMB_BATCH) { batch.push([key, entry]); waiting.delete(key); }
+    }
+    if (!batch.length) return;
+    busy = true;
+    await load(batch);
+    busy = false;
+    if (waiting.size) flush();
+  }
+  const loader = {
+    observe(img, variantFn) { img._variant = variantFn; cells.add(img); io.observe(img); },
+    unobserve(img) { cells.delete(img); visible.delete(img); io.unobserve(img); },
+    refresh() {
+      if (!root && ![...cells].some((c) => c.isConnected)) return loader.destroy();
+      if (root && !root.isConnected) return loader.destroy();
+      waiting.clear();
+      for (const img of cells) { io.unobserve(img); io.observe(img); }
+    },
+    destroy() { dead = true; clearTimeout(timer); io.disconnect(); loaders.delete(loader); },
+  };
+  loaders.add(loader);
+  return loader;
+}
+const scheduleThumbRefresh = debounce(() => loaders.forEach((l) => l.refresh()), 350);
+
+// ------------------------------------------------------------------ selector con cuadrícula (filtros y LUTs)
+/** items: [{value, label, sub?, group?, variant?}]; `variantOf(item)` da la variante de la miniatura.
+ *  Misma interfaz que createCombo: {root, setValue, setItems}. */
+function createGridPicker({ items, value, onChange, label = "", placeholder = "Elegir…", cls = "", size = 96, variantOf, searchPlaceholder = "Buscar…", width = 600 }) {
+  let current = value;
+  const trigger = el("button", { type: "button", class: `combo-btn ${cls}`, "aria-haspopup": "dialog", "aria-expanded": "false", "aria-label": label || null });
+  const render = () => {
+    const item = items.find((i) => i.value === current);
+    trigger.replaceChildren(el("span", { class: item ? "val" : "val ph" }, item ? item.label : placeholder), el("span", { html: ICONS.updown }));
+  };
+  const choose = (item) => { current = item.value; render(); closePop(); onChange?.(item.value); };
+
+  function open() {
+    if (openPop && openPop.trigger === trigger) return closePop();
+    closePop(false);
+    const search = el("input", { type: "text", placeholder: searchPlaceholder, "aria-label": "Buscar", autocomplete: "off", spellcheck: "false", role: "combobox", "aria-expanded": "true", "aria-controls": "gridList" });
+    const scroll = el("div", { class: "gscroll", role: "listbox", id: "gridList", "aria-label": label || "Opciones" });
+    const pop = el("div", { class: "pop gpop", role: "dialog", "aria-label": label || "Selector" }, search, scroll);
+    const loader = createThumbLoader({ root: scroll, size });
+    let cellEls = [], active = -1;
+    const setActive = (i, scrollTo = true) => {
+      cellEls[active]?.classList.remove("active");
+      active = clamp(i, 0, cellEls.length - 1);
+      const c = cellEls[active]; if (!c) { search.removeAttribute("aria-activedescendant"); return; }
+      c.classList.add("active"); search.setAttribute("aria-activedescendant", c.id);
+      if (scrollTo) c.scrollIntoView({ block: "nearest" });
+    };
+    const paint = () => {
+      const q = search.value.trim().toLowerCase();
+      const shown = items.filter((i) => !q || `${i.label} ${i.sub || ""} ${i.group || ""}`.toLowerCase().includes(q));
+      for (const old of cellEls) loader.unobserve?.(old);
+      scroll.replaceChildren(); cellEls = [];
+      if (!shown.length) scroll.append(el("div", { class: "empty" }, "Sin resultados"));
+      let grid = null, group = Symbol();
+      shown.forEach((item, n) => {
+        if (!grid || item.group !== group) {
+          group = item.group; grid = el("div", { class: "ggrid", role: "presentation" });
+          if (item.group) scroll.append(el("div", { class: "gtitle", role: "presentation" }, item.group));
+          scroll.append(grid);
+        }
+        const img = el("img", { class: "gthumb loading", alt: "", draggable: "false", width: 160, height: 90 });
+        const cell = el("div", { class: "gcell", role: "option", id: `gc-${n}`, "aria-selected": String(item.value === current), title: item.sub ? `${item.label}: ${item.sub}` : item.label },
+          img, el("span", { class: "gname" }, item.label), el("span", { html: ICONS.check }));
+        cell._item = item;
+        cell.addEventListener("click", () => choose(item));
+        cell.addEventListener("pointermove", () => { const i = cellEls.indexOf(cell); if (i !== active) setActive(i, false); });
+        grid.append(cell); cellEls.push(cell);
+        loader.observe(img, () => variantOf(item));
+      });
+      const at = cellEls.findIndex((c) => c._item.value === current);
+      setActive(at >= 0 ? at : 0, !q);
+    };
+    const vertical = (dir) => {
+      const cur = cellEls[active]?.getBoundingClientRect(); if (!cur) return;
+      const cx = cur.left + cur.width / 2;
+      let best = -1, bestKey = null;
+      cellEls.forEach((c, i) => {
+        const r = c.getBoundingClientRect();
+        if (dir > 0 ? r.top < cur.bottom - 4 : r.bottom > cur.top + 4) return;
+        const key = [Math.abs(r.top - cur.top), Math.abs(r.left + r.width / 2 - cx)];
+        if (!bestKey || key[0] < bestKey[0] - 4 || (Math.abs(key[0] - bestKey[0]) <= 4 && key[1] < bestKey[1])) { best = i; bestKey = key; }
+      });
+      if (best >= 0) setActive(best);
+    };
+    pop.addEventListener("keydown", (e) => {
+      const horizontal = !search.value;
+      if (e.key === "ArrowDown") { e.preventDefault(); vertical(1); }
+      else if (e.key === "ArrowUp") { e.preventDefault(); vertical(-1); }
+      else if (e.key === "ArrowRight" && horizontal) { e.preventDefault(); setActive(active + 1); }
+      else if (e.key === "ArrowLeft" && horizontal) { e.preventDefault(); setActive(active - 1); }
+      else if (e.key === "Home" && horizontal) { e.preventDefault(); setActive(0); }
+      else if (e.key === "End" && horizontal) { e.preventDefault(); setActive(cellEls.length - 1); }
+      else if (e.key === "Enter") { e.preventDefault(); if (cellEls[active]) choose(cellEls[active]._item); }
+      else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closePop(); }
+      else if (e.key === "Tab") closePop(false);
+    });
+    search.addEventListener("input", paint);
+    document.body.append(pop);
+    const r = trigger.getBoundingClientRect();
+    const w = Math.min(width, innerWidth - 16);
+    pop.style.width = `${w}px`;
+    pop.style.left = `${clamp(r.left, 8, innerWidth - w - 8)}px`;
+    const below = innerHeight - r.bottom - 14;
+    if (below < 300 && r.top > below) { pop.style.bottom = `${innerHeight - r.top + 6}px`; pop.style.maxHeight = `${Math.min(620, r.top - 16)}px`; }
+    else { pop.style.top = `${r.bottom + 6}px`; pop.style.maxHeight = `${Math.min(620, below)}px`; }
+    const outside = (e) => { if (!pop.contains(e.target) && !trigger.contains(e.target)) closePop(false); };
+    document.addEventListener("pointerdown", outside, true);
+    openPop = { pop, trigger, outside, cleanup: () => loader.destroy() };
+    trigger.setAttribute("aria-expanded", "true");
+    paint();
+    search.focus();
+  }
+  trigger.addEventListener("click", open);
+  trigger.addEventListener("keydown", (e) => {
+    if (["ArrowDown", "ArrowUp"].includes(e.key) && !openPop) { e.preventDefault(); open(); }
+  });
+  render();
+  return { root: trigger, setValue(v) { current = v; render(); }, setItems(next) { items = next; render(); } };
+}
+
+// ------------------------------------------------------------------ opciones con miniaturas (quitar_bloques, calidad)
 const OPTION_LABELS = { no: "Desactivado", suave: "Suave", fuerte: "Fuerte", rapida: "Rápida", alta: "Alta" };
+const OPT_THUMB = 96, OPT_ZOOM = 280;
+function optionVariant(path, option) {
+  const set = { [path.join(".")]: option };
+  const parent = path.slice(0, -1);
+  const noise = path.at(-1) === "calidad" ? getAt(state.values, parent) : null;
+  if (noise && !Number(noise.luminancia) && !Number(noise.color)) {
+    set[[...parent, "luminancia"].join(".")] = 50; set[[...parent, "color"].join(".")] = 50;   // sin fuerza no se vería diferencia
+  }
+  return { set };
+}
+let zoomCard = null;
+function hideZoom() { zoomCard?.remove(); zoomCard = null; }
+/** Ampliación del centro del cuadro con todas las opciones lado a lado; la del cursor queda resaltada. */
+async function showZoom(group, path, options, hovered) {
+  if (zoomCard && zoomCard._group === group) { zoomCard.querySelectorAll("figure").forEach((f) => f.classList.toggle("on", f.dataset.opt === hovered)); return; }
+  hideZoom();
+  const card = el("div", { class: "zoomcard", role: "presentation" });
+  card._group = group;
+  const imgs = options.map((o) => {
+    const img = el("img", { alt: "", draggable: "false" });
+    card.append(el("figure", { "data-opt": o, class: o === hovered ? "on" : "" }, el("div", { class: "zc-crop loading" }, img), el("figcaption", {}, OPTION_LABELS[o] || o)));
+    return img;
+  });
+  document.body.append(card); zoomCard = card;
+  const place = () => {
+    const panel = $(".panel").getBoundingClientRect(), g = group.getBoundingClientRect();
+    card.style.left = `${Math.max(8, panel.left - card.offsetWidth - 10)}px`;
+    card.style.top = `${clamp(g.top - 20, 8, innerHeight - card.offsetHeight - 8)}px`;
+  };
+  place();
+  try {
+    const uris = await getThumbsNow(options.map((o) => optionVariant(path, o)), OPT_ZOOM);
+    if (zoomCard !== card) return;
+    uris.forEach((u, i) => { if (u) { imgs[i].src = u; imgs[i].parentElement.classList.remove("loading"); } });
+  } catch { /* la ampliación es opcional */ }
+}
 function choiceRow(field, path) {
-  const combo = createCombo({ label: field.label,
-    items: field.options.map((o) => ({ value: o, label: OPTION_LABELS[o] || o })),
-    value: getAt(state.values, path), onChange: (v) => { modMark(row, path, field); onValue(path, v); } });
+  const options = field.options.slice();
+  let current = getAt(state.values, path);
+  const buttons = options.map((o) => {
+    const img = el("img", { class: "gthumb loading", alt: "", draggable: "false", width: 160, height: 90 });
+    const btn = el("button", { type: "button", class: "opt", role: "radio", "data-opt": o, "aria-checked": "false", tabindex: "-1" },
+      img, el("span", { class: "gname" }, OPTION_LABELS[o] || o));
+    btn._img = img;
+    return btn;
+  });
+  const group = el("div", { class: "opt-grid", role: "radiogroup", "aria-label": field.label }, buttons);
+  const paint = () => buttons.forEach((b) => {
+    const on = b.dataset.opt === current;
+    b.setAttribute("aria-checked", String(on)); b.tabIndex = on ? 0 : -1;
+  });
+  const choose = (o, focus = false) => {
+    if (o === current) return;
+    current = o; paint(); modMark(row, path, field); onValue(path, o);
+    if (focus) buttons.find((b) => b.dataset.opt === o)?.focus();
+  };
+  const loader = createThumbLoader({ size: OPT_THUMB });
+  for (const b of buttons) {
+    loader.observe(b._img, () => optionVariant(path, b.dataset.opt));
+    b.addEventListener("click", () => choose(b.dataset.opt));
+    for (const ev of ["pointerenter", "focus"]) b.addEventListener(ev, () => showZoom(group, path, options, b.dataset.opt));
+    b.addEventListener("keydown", (e) => {
+      const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key];
+      if (!step) return;
+      e.preventDefault(); choose(options[clamp(options.indexOf(current) + step, 0, options.length - 1)], true);
+    });
+  }
+  group.addEventListener("pointerleave", hideZoom);
+  group.addEventListener("focusout", (e) => { if (!group.contains(e.relatedTarget)) hideZoom(); });
+  group.addEventListener("keydown", (e) => { if (e.key === "Escape") hideZoom(); });
   const row = el("div", { class: "row" },
-    el("div", { class: "row-head" }, el("span", { class: "row-label" }, field.label)), combo.root,
-    el("p", { class: "hint" }, field.help));
-  register(path, (v) => { combo.setValue(v); modMark(row, path, field); }, row);
-  modMark(row, path, field);
+    el("div", { class: "row-head" }, el("span", { class: "row-label" }, field.label)), group,
+    el("p", { class: "hint" }, `${field.help}. Pasa el cursor para ampliar el centro.`));
+  register(path, (v) => { current = v; paint(); modMark(row, path, field); }, row);
+  paint(); modMark(row, path, field);
   return row;
 }
 
+// ------------------------------------------------------------------ LUTs
+const lutGroupLabel = (group) => {
+  const parts = group.split("/").filter((p) => p && p !== "rawtherapee");
+  if (!parts.length) return group === "filtros" ? "Mis LUTs (filtros/)" : "Otros";
+  const kind = { Color: "color", "Black-and-White": "B/N" }[parts[0]];
+  return kind && parts[1] ? `${parts[1]} (${kind})` : parts.join(" · ");
+};
 function lutRow(field, path) {
-  const items = [{ value: "", label: "Ninguno", sub: "Sin LUT" },
-    ...state.luts.map((l) => ({ value: l.path, label: l.path.split("/").pop().replace(/\.(png|cube)$/i, ""), group: l.group }))];
-  const combo = createCombo({ items, searchable: true, label: field.label, placeholder: "Ninguno",
+  const items = [{ value: "", label: "Sin LUT", sub: "Los valores actuales sin LUT" },
+    ...state.luts.map((l) => ({ value: l.path, label: l.path.split("/").pop().replace(/\.(png|cube)$/i, ""), sub: l.path, group: lutGroupLabel(l.group) }))];
+  const variantOf = (item) => {
+    const strength = Number(state.values.lut?.intensidad) || 0;
+    return { set: { "lut.archivo": item.value, "lut.intensidad": strength > 0 ? strength : 100 } };
+  };
+  const picker = createGridPicker({ items, label: "Look (LUT)", placeholder: "Sin LUT", size: 96, variantOf, searchPlaceholder: "Buscar LUT o marca (Kodak, Fuji…)",
     value: getAt(state.values, path), onChange: (v) => { modMark(row, path, field); onValue(path, v); } });
   const row = el("div", { class: "row" },
-    el("div", { class: "row-head" }, el("span", { class: "row-label" }, "Look (LUT)")), combo.root,
+    el("div", { class: "row-head" }, el("span", { class: "row-label" }, "Look (LUT)")), picker.root,
     el("p", { class: "hint" }, `${state.luts.length} instalados. Se aplica con la intensidad de abajo.`));
-  register(path, (v) => { combo.setValue(v); modMark(row, path, field); }, row);
+  register(path, (v) => { picker.setValue(v); modMark(row, path, field); }, row);
   modMark(row, path, field);
   return row;
 }
@@ -788,8 +1063,8 @@ function refreshChrome() {
   $("#btnRevert").disabled = !dirty || !state.persisted && JSON.stringify(state.values) === JSON.stringify(state.base) && !isDirty();
   $("#btnFork").disabled = false;
   $("#yamlFile").textContent = `${state.name || "sin-titulo"}.yaml`;
-  const items = state.filters.map((f) => ({ value: f.name, label: f.name, sub: f.description }));
-  if (state.name && !items.some((i) => i.value === state.name)) items.unshift({ value: state.name, label: state.name, sub: "Nuevo, sin guardar" });
+  const items = state.filters.map((f) => ({ value: f.name, label: f.name, sub: f.description, group: f.familia || "Sin familia", values: f.values }));
+  if (state.name && !items.some((i) => i.value === state.name)) items.unshift({ value: state.name, label: state.name, sub: "Nuevo, sin guardar", group: "Nuevo", values: null });
   filterCombo.setItems(items);
   filterCombo.setValue(state.name);
   scheduleYaml();
@@ -1072,6 +1347,7 @@ async function applySource(info) {
   layoutFrame();
   $("#imgResult").src = orig.src;
   renderNow();
+  scheduleThumbRefresh();
 }
 function paintFrameSlider() {
   const s = $("#frameSlider"); const p = (s.value / s.max) * 100;
@@ -1161,7 +1437,7 @@ function load(name, values, description, persisted, familia = "", orden = 50) {
   state.values = clone(values); state.base = clone(values);
   state.description = description; state.baseDescription = description;
   state.familia = state.baseFamilia = familia; state.orden = state.baseOrden = orden;
-  syncControls(); scheduleRender();
+  syncControls(); scheduleRender(); scheduleThumbRefresh();
 }
 async function selectFilter(name) {
   const f = state.filters.find((x) => x.name === name);
@@ -1226,8 +1502,9 @@ async function reloadFilters() {
 
 // ------------------------------------------------------------------ boot
 function setupChrome() {
-  filterCombo = createCombo({ items: [], value: null, searchable: true, label: "Filtro", placeholder: "Elegir filtro", cls: "top",
-    onChange: selectFilter });
+  filterCombo = createGridPicker({ items: [], value: null, label: "Filtro", placeholder: "Elegir filtro", cls: "top", size: 96,
+    searchPlaceholder: "Buscar filtro…", width: 640, onChange: selectFilter,
+    variantOf: (item) => ({ values: item.values || state.values }) });
   $("#filterCombo").append(filterCombo.root);
   $("#btnNew").addEventListener("click", newFilter);
   $("#btnFork").addEventListener("click", forkFilter);

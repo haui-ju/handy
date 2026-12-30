@@ -6,8 +6,7 @@ directamente** en el navegador.
 ## Cómo levantarlo
 
 ```bash
-cd /home/fer/Docs/@fer/handy/enhance
-uv run enhance.py editor /home/fer/Downloads/video_2026-12-29_21-19-00.mp4
+cd /home/fer/Docs/@fer/handy/enhance && uv run enhance.py editor
 ```
 
 En general: `uv run enhance.py editor <imagen-o-video>`, o `uv run enhance.py editor` sin ruta para
@@ -61,7 +60,22 @@ actuales renderizadas sobre el cuadro cargado, con el mismo motor que la vista p
 - Caché en memoria por (cuadro, valores, tamaño): al cambiar de cuadro las claves cambian solas.
 - Errores: 400 sin cuadro cargado, sin variantes o con tamaño no numérico; 422 con valor inválido
   (mensaje en español).
+- Cada variante puede traer `values`: reemplaza a los valores base antes de aplicar `set` (así la miniatura
+  de un filtro usa todos sus valores). `values` que no es un objeto responde 422.
 - Cliente: `fetchThumbs(sets, size, base = state.values)` en `app.js` devuelve `{ id: dataURI }`.
+
+## Selectores visuales
+
+- Filtros (barra superior) y LUTs (sección LUT): popover con cuadrícula de miniaturas del cuadro actual
+  (`createGridPicker`), buscador, flechas (también arriba/abajo entre filas), Enter elige, Esc cierra.
+  Filtros agrupados por familia; LUTs por marca ("Kodak (color)", "Ilford (B/N)"), con "Sin LUT" primero.
+  La miniatura de un LUT usa los valores actuales con ese LUT a la intensidad actual (100% si es 0).
+- `quitar_bloques` y calidad del ruido: miniaturas lado a lado (`choiceRow`); al pasar el cursor o enfocar
+  aparece una ampliación del centro con todas las opciones. Con ruido en 0 la miniatura de calidad usa 50
+  para que se note la diferencia.
+- Carga perezosa (`createThumbLoader`): IntersectionObserver, solo celdas visibles, lotes de 48 como máximo,
+  caché en el cliente por cuadro, alto y valores resueltos; se refresca al cambiar de cuadro o de valores.
+- `familia` sigue siendo un combobox de texto.
 
 La vista previa la renderiza el servidor (`enhancer/editor/server.py`) con el mismo motor ffmpeg que
 procesa los videos, así que lo que ves es lo que obtienes. Los filtros guardados van a

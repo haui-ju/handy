@@ -176,7 +176,8 @@ class EditorApp:
             if not isinstance(variant, dict):
                 raise ApiError(HTTPStatus.BAD_REQUEST, "Cada variante debe ser un objeto.")
             ident = str(variant.get("id", index))
-            jobs[ident] = values.to_grade("editor", "", values.apply_set(base, variant.get("set")))
+            root = variant["values"] if "values" in variant else base
+            jobs[ident] = values.to_grade("editor", "", values.apply_set(root, variant.get("set")))
         with ThreadPoolExecutor(THUMB_WORKERS) as pool:
             done = {ident: pool.submit(self.workspace.thumb, grade, size)
                     for ident, grade in jobs.items()}
