@@ -76,7 +76,7 @@ def _plan_one(job: Job, chain: list[Stage], options: Options) -> PlanItem:
     active = tuple(s for s, reason in reasons if reason is None)
     if not active:
         return PlanItem(job, info, (), reasons[0][1] or "sin etapas aplicables")
-    return PlanItem(job, info, active, None, weight=sum(s.weight(info) for s in active))
+    return PlanItem(job, info, active, None, weight=sum(s.weight(info, options) for s in active))
 
 
 def estimate_size(item: PlanItem, options: Options) -> tuple[int, int] | None:

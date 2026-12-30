@@ -34,7 +34,7 @@ class FakeStage:
     def output_suffix(self, info: MediaInfo) -> str:
         return ".mp4" if info.kind == "video" else ".png"
 
-    def weight(self, info: MediaInfo) -> float:
+    def weight(self, info: MediaInfo, options: Options) -> float:
         return self._weight(info)
 
     def run(self, src: Path, dst: Path, info: MediaInfo, ctx: StageContext) -> None:

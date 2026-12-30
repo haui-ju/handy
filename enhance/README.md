@@ -100,3 +100,44 @@ python3 enhance.py doctor
 ```
 
 Imprime una tabla con ✓ (correcto), ✗ (falla) o ! (advertencia), el comando para arreglar cada fila y los modos disponibles (`clean`, `ai`, `fps`). Termina con código 0 si el modo `clean` puede correr. Si faltan los binarios de IA o la GPU, solo son advertencias: `clean` sigue funcionando.
+
+## Modo clean
+
+El modo por defecto mejora un video solo con filtros de ffmpeg en CPU, sin GPU y sin
+cambiar resolución ni fps: desentrelaza (solo si el origen es entrelazado), quita ruido,
+da nitidez y, si se pide, estabiliza. Conserva el audio, los metadatos y la rotación.
+Las fotos no se procesan en este modo (usa `--mode ai`).
+
+```bash
+python3 enhance.py ~/Videos ~/salida                      # preset medium
+python3 enhance.py ~/Videos ~/salida --preset light       # rápido, ruido leve
+python3 enhance.py ~/Videos ~/salida --preset strong      # el más agresivo y lento
+python3 enhance.py ~/Videos ~/salida --stabilize          # además estabiliza la cámara
+```
+
+| Preset | Ruido | Nitidez | Para qué |
+|---|---|---|---|
+| `light` | `hqdn3d` | `cas` 0.3 | video casi limpio, la opción rápida |
+| `medium` | `nlmeans` suave | `cas` 0.5 | uso general (por defecto) |
+| `strong` | `nlmeans` fuerte | `cas` 0.7 | video muy ruidoso; riesgo de aspecto "plástico" |
+
+`--stabilize` hace dos pasadas (analiza el movimiento y luego corrige); recorta un poco el
+encuadre y no conviene en tomas de trípode o paneos. Requiere ffmpeg con `libvidstab`
+(`python3 enhance.py doctor` lo revisa). Si se interrumpe, el análisis guardado se reutiliza.
+
+### Tiempos medidos
+
+Video de prueba de 576x1024, 30 fps, 40 s, en este laptop (14 núcleos), encode final
+HEVC 10 bits con `--crf 18`:
+
+| Configuración | Tiempo | Veces la duración | SSIM vs. original |
+|---|---|---|---|
+| `light` | 24 s | 0.6x | 0.989 |
+| `medium` | 108 s | 2.7x | 0.989 |
+| `strong` | 300 s | 7.5x | 0.983 |
+| `medium --stabilize` | 147 s | 3.7x | 0.77 (el encuadre se mueve a propósito) |
+
+Calibración de `weight()` (segundos de CPU por segundo de video a 1920x1080): light 2.0,
+medium 9.5, strong 26; `--stabilize` multiplica por 1.5 (la pasada de análisis es barata
+frente al encode). El costo crece con los píxeles: **`strong` en 4K puede tardar unas 30 veces
+la duración del video**; para videos largos usa `light` o `medium`. Ctrl+C guarda el avance.

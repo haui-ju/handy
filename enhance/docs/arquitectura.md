@@ -173,7 +173,7 @@ class Stage(Protocol):
         # "ya tiene 60 fps o más"). Reemplaza a un accepts() booleano para que el runner
         # pueda mostrar y registrar por qué no se procesó.
     def output_suffix(self, info: MediaInfo) -> str: ... # ".mp4" para video, ".png" para imagen
-    def weight(self, info: MediaInfo) -> float: ...      # costo relativo estimado (segundos aprox.)
+    def weight(self, info: MediaInfo, options: Options) -> float: ...  # costo estimado (segundos aprox.)
     def run(self, src: Path, dst: Path, info: MediaInfo, ctx: StageContext) -> None: ...
 ```
 
@@ -266,6 +266,8 @@ trabajo intermedio se descarta.
 
 ### Convenciones fijadas al implementar `nucleo-cli`
 
+- **Etapas sin estado:** todo lo que depende de las opciones lo reciben como argumento
+  (`skip_reason`, `weight`) o por `ctx.options` (`run`); no guardan opciones en la instancia.
 - **Clase de cada etapa:** `enhancer/stages/<name>.py` define `<Name>Stage` (`CleanStage`,
   `UpscaleStage`, `InterpolateStage`) con constructor sin argumentos; `build_chain` la importa
   de forma perezosa. Las opciones llegan por `ctx.options` y por el argumento de `skip_reason`.

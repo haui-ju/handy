@@ -30,8 +30,8 @@ class Stage(Protocol):
 
     def output_suffix(self, info: MediaInfo) -> str: ...
 
-    def weight(self, info: MediaInfo) -> float:
-        """Estimated relative cost (roughly seconds)."""
+    def weight(self, info: MediaInfo, options: Options) -> float:
+        """Estimated relative cost (roughly seconds) of processing this file with these options."""
         ...
 
     def run(self, src: Path, dst: Path, info: MediaInfo, ctx: StageContext) -> None: ...
