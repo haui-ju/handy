@@ -114,3 +114,5 @@ la misma regla en tus filtros para que las caras no se vean naranjas ni grises.
 `claro-aireado`, `invierno` (brillante, frío, con morados), `moody`, `pelicula-calida` (estilo Portra),
 `pelicula-fria` (estilo Fuji), `cine` (teal y naranja), `vivido`, `mate-pastel`, `hora-dorada`,
 `bn-contraste` y `bn-clasico`.
+
+También puedes crearlos y ajustarlos visualmente con `uv run enhance.py editor`: ver la sección "Editor de filtros" del README principal. El editor escribe estos mismos YAML, con los comentarios de rango y efecto generados desde el esquema.

@@ -25,125 +25,167 @@ NORMAL = "normal"
 Points = tuple[tuple[float, float], ...]
 
 
-def _num(default: float, lo: float, hi: float) -> Any:
-    return field(default=float(default), metadata={"kind": "num", "lo": lo, "hi": hi})
+def _num(default: float, lo: float, hi: float, label: str, help: str, *, unit: str = "",
+         step: float = 1, approx: bool = False) -> Any:
+    return field(default=float(default), metadata={
+        "kind": "num", "lo": lo, "hi": hi, "label": label, "help": help, "unit": unit,
+        "step": step, "approx": approx})
 
 
-def _flag() -> Any:
-    return field(default=False, metadata={"kind": "bool"})
+def _flag(label: str, help: str) -> Any:
+    return field(default=False, metadata={"kind": "bool", "label": label, "help": help})
 
 
-def _choice(default: str, options: tuple[str, ...], allow_false: bool = False) -> Any:
+def _choice(default: str, options: tuple[str, ...], label: str, help: str,
+            allow_false: bool = False) -> Any:
     return field(default=default, metadata={"kind": "choice", "options": options,
-                                            "allow_false": allow_false})
+                                            "allow_false": allow_false, "label": label,
+                                            "help": help})
 
 
-def _curve() -> Any:
-    return field(default=(), metadata={"kind": "curve"})
+def _curve(label: str, help: str) -> Any:
+    return field(default=(), metadata={"kind": "curve", "label": label, "help": help})
 
 
-def _node(cls: type) -> Any:
-    return field(default_factory=cls, metadata={"kind": "node", "cls": cls})
+def _node(cls: type, label: str = "", help: str = "", approx: bool = False) -> Any:
+    return field(default_factory=cls, metadata={"kind": "node", "cls": cls, "label": label,
+                                                "help": help, "approx": approx})
+
+
+_TONE = "desplaza el color hacia el vecino"
 
 
 @dataclass(frozen=True)
 class Correction:
-    balance_blancos_auto: bool = _flag()
-    niveles_auto: bool = _flag()
-    antiparpadeo: bool = _flag()
-    quitar_bloques: str = _choice("no", ("suave", "fuerte"), allow_false=True)
-    tinte_sombras: float = _num(0, -100, 100)     # negative = cooler (blue), positive = warmer
-    tinte_luces: float = _num(0, -100, 100)
+    balance_blancos_auto: bool = _flag(
+        "Balance de blancos auto",
+        "quita el tinte de las luces de interior (corrección fija, máx. ±10 %)")
+    niveles_auto: bool = _flag(
+        "Niveles auto", "negros y blancos limpios, mide una vez (no parpadea)")
+    antiparpadeo: bool = _flag(
+        "Antiparpadeo", "estabiliza el parpadeo de luces fluorescentes (solo video)")
+    quitar_bloques: str = _choice(
+        "no", ("suave", "fuerte"), "Quitar bloques",
+        "suaviza los cuadritos de WhatsApp/Telegram", allow_false=True)
+    tinte_sombras: float = _num(0, -100, 100, "Tinte de sombras",
+                                "frío (-) o cálido (+) solo en las sombras")
+    tinte_luces: float = _num(0, -100, 100, "Tinte de luces",
+                              "frío (-) o cálido (+) solo en las luces")
 
 
 @dataclass(frozen=True)
 class Basic:
-    exposicion: float = _num(0, -3, 3)           # EV
-    contraste: float = _num(0, -100, 100)
-    iluminaciones: float = _num(0, -100, 100)
-    sombras: float = _num(0, -100, 100)
-    blancos: float = _num(0, -100, 100)
-    negros: float = _num(0, -100, 100)
-    temperatura: float = _num(0, -100, 100)      # negative = cooler
-    matiz: float = _num(0, -100, 100)            # positive = magenta
-    textura: float = _num(0, -100, 100)
-    claridad: float = _num(0, -100, 100)
-    neblina: float = _num(0, -100, 100)
-    intensidad: float = _num(0, -100, 100)
-    saturacion: float = _num(0, -100, 100)
+    exposicion: float = _num(0, -3, 3, "Exposición", "luz global: + más claro, - más oscuro",
+                             unit="EV", step=0.05)
+    contraste: float = _num(0, -100, 100, "Contraste", "+ separa claros y oscuros, - aplana")
+    iluminaciones: float = _num(0, -100, 100, "Iluminaciones",
+                                "- recupera zonas quemadas, + las aviva")
+    sombras: float = _num(0, -100, 100, "Sombras", "+ abre las zonas oscuras, - las cierra")
+    blancos: float = _num(0, -100, 100, "Blancos", "+ blancos más brillantes, - más suaves")
+    negros: float = _num(0, -100, 100, "Negros",
+                         "+ levanta el negro (mate), - negros más profundos")
+    temperatura: float = _num(0, -100, 100, "Temperatura",
+                              "- más frío (azul), + más cálido (amarillo)")
+    matiz: float = _num(0, -100, 100, "Matiz", "- verdoso, + magenta/morado")
+    textura: float = _num(0, -100, 100, "Textura",
+                          "detalle fino (poros, tela): + realza, - suaviza", approx=True)
+    claridad: float = _num(0, -100, 100, "Claridad",
+                           'contraste de medios tonos: + más "cuerpo", - más suave')
+    neblina: float = _num(0, -100, 100, "Neblina", "+ quita la bruma, - agrega bruma",
+                          approx=True)
+    intensidad: float = _num(0, -100, 100, "Intensidad",
+                             "satura solo los colores apagados (protege la piel)")
+    saturacion: float = _num(0, -100, 100, "Saturación",
+                             "satura todo por igual (-100 = blanco y negro)")
 
 
 @dataclass(frozen=True)
 class Curve:
-    maestra: Points = _curve()
-    rojo: Points = _curve()
-    verde: Points = _curve()
-    azul: Points = _curve()
+    maestra: Points = _curve("Maestra", "luminosidad de toda la imagen")
+    rojo: Points = _curve("Rojo", "solo el canal rojo")
+    verde: Points = _curve("Verde", "solo el canal verde")
+    azul: Points = _curve("Azul", "solo el canal azul")
 
 
 @dataclass(frozen=True)
 class ColorAdjust:
-    tono: float = _num(0, -100, 100)
-    saturacion: float = _num(0, -100, 100)
-    luminancia: float = _num(0, -100, 100)
+    tono: float = _num(0, -100, 100, "Tono", _TONE)
+    saturacion: float = _num(0, -100, 100, "Saturación", "más o menos intenso")
+    luminancia: float = _num(0, -100, 100, "Luminancia", "más claro (+) u oscuro (-)")
 
 
 @dataclass(frozen=True)
 class ColorMix:
-    rojo: ColorAdjust = _node(ColorAdjust)
-    naranja: ColorAdjust = _node(ColorAdjust)
-    amarillo: ColorAdjust = _node(ColorAdjust)
-    verde: ColorAdjust = _node(ColorAdjust)
-    aguamarina: ColorAdjust = _node(ColorAdjust)
-    azul: ColorAdjust = _node(ColorAdjust)
-    morado: ColorAdjust = _node(ColorAdjust)
-    magenta: ColorAdjust = _node(ColorAdjust)
+    rojo: ColorAdjust = _node(
+        ColorAdjust, "Rojos",
+        "rojos (piel y labios: sin subir la saturación más de +10 ni bajar la luminancia)")
+    naranja: ColorAdjust = _node(
+        ColorAdjust, "Naranjas", "naranjas, ESTA ES LA PIEL [aproximado: rojo+amarillo al 50 %]",
+        approx=True)
+    amarillo: ColorAdjust = _node(ColorAdjust, "Amarillos", "amarillos")
+    verde: ColorAdjust = _node(ColorAdjust, "Verdes", "verdes (follaje)")
+    aguamarina: ColorAdjust = _node(ColorAdjust, "Aguamarinas", "aguamarinas (cian)")
+    azul: ColorAdjust = _node(ColorAdjust, "Azules", "azules (cielo)")
+    morado: ColorAdjust = _node(
+        ColorAdjust, "Morados", "morados [aproximado: azul+magenta al 50 %]", approx=True)
+    magenta: ColorAdjust = _node(ColorAdjust, "Magentas", "magentas")
 
 
 @dataclass(frozen=True)
 class Zone:
-    tono: float = _num(0, 0, 360)
-    saturacion: float = _num(0, 0, 100)
+    tono: float = _num(0, 0, 360, "Tono", "color del tinte en grados", unit="°")
+    saturacion: float = _num(0, 0, 100, "Saturación", "fuerza del tinte (0 = sin tinte)")
 
 
 @dataclass(frozen=True)
 class ColorGrade:
-    sombras: Zone = _node(Zone)
-    medios: Zone = _node(Zone)
-    luces: Zone = _node(Zone)
+    sombras: Zone = _node(Zone, "Sombras", "zonas oscuras")
+    medios: Zone = _node(Zone, "Medios", "tonos medios (incluye la piel: poco)")
+    luces: Zone = _node(Zone, "Luces", "zonas claras")
 
 
 @dataclass(frozen=True)
 class Lut:
-    archivo: str = field(default="", metadata={"kind": "text"})
-    intensidad: float = _num(100, 0, 100)
+    archivo: str = field(default="", metadata={
+        "kind": "text", "label": "Archivo", "widget": "lut",
+        "help": "ruta absoluta, relativa a filtros/ o a vendor/luts/ "
+                "(ej. rawtherapee/...); vacío = sin LUT"})
+    intensidad: float = _num(100, 0, 100, "Intensidad",
+                             "mezcla con el original (50 = a medio camino)")
     path: Path | None = field(default=None, metadata={"kind": "internal"})  # resolved file
 
 
 @dataclass(frozen=True)
 class NoiseReduction:
-    luminancia: float = _num(0, 0, 100)
-    color: float = _num(0, 0, 100)
-    calidad: str = _choice("rapida", ("rapida", "alta"))
+    luminancia: float = _num(0, 0, 100, "Luminancia", "limpia el grano de brillo")
+    color: float = _num(0, 0, 100, "Color", "limpia las manchas de color")
+    calidad: str = _choice(
+        "rapida", ("rapida", "alta"), "Calidad",
+        "rapida = hqdn3d en CPU; alta = nlmeans en la GPU Vulkan (en CPU es más lento)")
 
 
 @dataclass(frozen=True)
 class Sharpen:
-    cantidad: float = _num(0, 0, 150)
+    cantidad: float = _num(0, 0, 150, "Cantidad",
+                           "nitidez adaptativa que evita halos (150 = máximo)")
 
 
 @dataclass(frozen=True)
 class Detail:
-    reduccion_ruido: NoiseReduction = _node(NoiseReduction)
-    enfoque: Sharpen = _node(Sharpen)
-    quitar_bandas: float = _num(0, 0, 100)
+    reduccion_ruido: NoiseReduction = _node(NoiseReduction, "Reducción de ruido")
+    enfoque: Sharpen = _node(Sharpen, "Enfoque")
+    quitar_bandas: float = _num(0, 0, 100, "Quitar bandas",
+                                "suaviza escalones de color en cielos y paredes lisas")
 
 
 @dataclass(frozen=True)
 class Effects:
-    vineta: float = _num(0, -100, 0)             # only darkening corners is supported
-    granulado: float = _num(0, 0, 100)
-    blanco_negro: bool = _flag()
+    vineta: float = _num(0, -100, 0, "Viñeta",
+                         "oscurece las esquinas (solo se admite oscurecer)")
+    granulado: float = _num(0, 0, 100, "Granulado", "grano de película solo en la luminancia")
+    blanco_negro: bool = _flag(
+        "Blanco y negro",
+        "convierte a blanco y negro (al final; el color previo sirve para el tono gris)")
 
 
 @dataclass(frozen=True)
@@ -158,6 +200,32 @@ class Grade:
     lut: Lut = _node(Lut)
     detalle: Detail = _node(Detail)
     efectos: Effects = _node(Effects)
+
+
+# Section titles and the extra comment lines under each title (used by the YAML writer and the
+# editor); the order of the sections is the order of the `Grade` fields.
+SECTIONS: dict[str, tuple[str, str, tuple[str, ...]]] = {
+    "correccion": (
+        "Corrección",
+        "arreglos técnicos antes de dar estilo (se miden una vez por archivo)", ()),
+    "basico": ("Básico", "panel Básico de Lightroom, de -100 a 100 (exposición en EV)", ()),
+    "curva": (
+        "Curva",
+        'curva de tonos por puntos "entrada/salida" entre 0 y 1, separados por espacios',
+        ('Ejemplo: "0/0.03 0.25/0.22 0.75/0.78 1/0.97" = curva fílmica suave. '
+         "Vacío = sin curva.",)),
+    "mezcla_colores": (
+        "Mezcla de colores", "HSL por color (tono, saturacion, luminancia: -100..100)",
+        ("Regla de piel: en naranja y rojo, saturacion ≤ +10 y luminancia ≥ 0.",)),
+    "gradacion_color": (
+        "Gradación de color",
+        "tiñe sombras, medios y luces (tono 0-360°: 0 rojo, 40 naranja, 120 verde, "
+        "215 azul, 255 azul-morado, 300 magenta)",
+        ("Regla de piel: saturacion de las sombras ≤ 20.",)),
+    "lut": ("LUT", "tabla de color profesional (.cube o HaldCLUT .png)", ()),
+    "detalle": ("Detalle", "ruido, enfoque y bandas", ()),
+    "efectos": ("Efectos", "acabado final", ()),
+}
 
 
 @dataclass(frozen=True)
@@ -333,3 +401,61 @@ def fingerprint(grade: Grade) -> str:
 def is_identity(grade: Grade) -> bool:
     """True when the grade changes nothing (only name and description set)."""
     return _normalized(grade) == _normalized(Grade(name=grade.name))
+
+
+# ------------------------------------------------------------ editor metadata
+
+def range_text(meta: Any) -> str:
+    """Human range of a field as written in the YAML comments: '-3..3 EV', 'true/false', ..."""
+    kind = meta["kind"]
+    if kind == "num":
+        unit = f" {meta['unit']}" if meta.get("unit") and meta["unit"] != "°" else ""
+        return f"{_fmt(meta['lo'])}..{_fmt(meta['hi'])}{unit}"
+    if kind == "bool":
+        return "true/false"
+    if kind == "choice":
+        options = [*(["false"] if meta["allow_false"] else []),
+                   *(f'"{option}"' for option in meta["options"])]
+        return " | ".join(options)
+    return ""
+
+
+def _describe_field(spec: dataclasses.Field) -> dict[str, Any]:
+    meta = spec.metadata
+    kind = meta["kind"]
+    info: dict[str, Any] = {"key": spec.name, "kind": kind, "label": meta.get("label", spec.name),
+                            "help": meta.get("help", ""), "approx": bool(meta.get("approx")),
+                            "range": range_text(meta) if kind != "node" else ""}
+    if kind == "node":
+        info["fields"] = _describe_fields(meta["cls"])
+        return info
+    default = spec.default if spec.default is not dataclasses.MISSING else None
+    if kind == "curve":
+        default = ""
+    elif kind == "choice" and meta["allow_false"]:
+        default = "no"
+    info["default"] = default
+    if kind == "num":
+        info.update(lo=meta["lo"], hi=meta["hi"], step=meta["step"], unit=meta["unit"])
+    elif kind == "choice":
+        info["options"] = (["no"] if meta["allow_false"] else []) + list(meta["options"])
+    if meta.get("widget"):
+        info["widget"] = meta["widget"]
+    return info
+
+
+def _describe_fields(cls: type) -> list[dict[str, Any]]:
+    return [_describe_field(spec) for spec in dataclasses.fields(cls)
+            if spec.metadata.get("kind") != "internal"]
+
+
+def schema_description() -> dict[str, Any]:
+    """JSON-serializable description of every section and field (the editor's single source)."""
+    sections = []
+    for spec in dataclasses.fields(Grade):
+        if spec.metadata.get("kind") != "node":
+            continue
+        title, intro, notes = SECTIONS[spec.name]
+        sections.append({"key": spec.name, "title": title, "intro": intro, "notes": list(notes),
+                         "fields": _describe_fields(spec.metadata["cls"])})
+    return {"sections": sections}

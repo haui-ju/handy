@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>enhance · editor de filtros</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Ccircle cx='12' cy='12' r='11' fill='%23fff'/%3E%3Cpath d='M12 1a11 11 0 0 1 0 22z' fill='%23000'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <svg class="logo" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 1.5a10.5 10.5 0 0 1 0 21z" fill="currentColor"/></svg>
+      <span class="brand-name">enhance</span>
+      <span class="slash">/</span>
+      <span class="brand-sub">editor de filtros</span>
+    </div>
+    <div class="top-filter">
+      <div id="filterCombo"></div>
+      <span id="dirtyBadge" class="badge warn" hidden>Sin guardar</span>
+    </div>
+    <div class="spacer"></div>
+    <button id="btnSource" class="chip" type="button" title="Cargar otra imagen o video">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="1.6"/><path d="m21 16-5-5-9 9"/></svg>
+      <span id="sourceName">Sin archivo</span>
+    </button>
+    <div class="divider-v"></div>
+    <button id="btnNew" class="btn" type="button">Nuevo</button>
+    <button id="btnFork" class="btn" type="button" title="Crea una copia con otro nombre">Duplicar</button>
+    <button id="btnRevert" class="btn" type="button" title="Vuelve a los valores guardados">Deshacer cambios</button>
+    <button id="btnSaveAs" class="btn" type="button">Guardar como</button>
+    <button id="btnSave" class="btn primary" type="button" title="Ctrl+S">Guardar</button>
+  </header>
+
+  <main class="layout">
+    <section class="stage" aria-label="Vista previa">
+      <div class="stage-bar">
+        <div class="seg" role="radiogroup" aria-label="Modo de vista">
+          <button type="button" role="radio" data-mode="compare" aria-checked="true">Comparar <kbd>1</kbd></button>
+          <button type="button" role="radio" data-mode="original" aria-checked="false">Original <kbd>2</kbd></button>
+          <button type="button" role="radio" data-mode="result" aria-checked="false">Resultado <kbd>3</kbd></button>
+        </div>
+        <div class="spacer"></div>
+        <div id="renderStatus" class="status" aria-live="polite"></div>
+      </div>
+
+      <div id="viewport" class="viewport">
+        <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="Cargar una imagen o un video">
+          <div class="drop-icon">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4m0 0-4 4m4-4 4 4"/><path d="M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg>
+          </div>
+          <h2>Arrastra una imagen o un video</h2>
+          <p>o elige un archivo para empezar a ajustar el filtro.<br>Se muestra un cuadro reducido; el original no se modifica.</p>
+          <span class="btn primary">Elegir archivo</span>
+        </div>
+        <div id="frame" class="frame" hidden data-mode="compare">
+          <img id="imgOrig" alt="Original" draggable="false">
+          <img id="imgResult" alt="Resultado con el filtro" draggable="false">
+          <div class="tag tag-l">Original</div>
+          <div class="tag tag-r">Resultado</div>
+          <div id="divider" class="divider" style="--split:50%">
+            <div id="handle" class="handle" role="slider" tabindex="0" aria-label="Divisor antes y después" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 7-5 5 5 5M15 7l5 5-5 5"/></svg>
+            </div>
+          </div>
+          <div class="busy-bar" aria-hidden="true"></div>
+        </div>
+        <div id="dropOverlay" class="drop-overlay" hidden>Suelta el archivo para cargarlo</div>
+      </div>
+
+      <div id="frameBar" class="framebar" hidden>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m10 9 5 3-5 3z"/></svg>
+        <span class="framebar-label">Cuadro</span>
+        <input id="frameSlider" class="slider" type="range" min="0" max="1" step="0.1" value="0" aria-label="Cuadro del video">
+        <span id="frameTime" class="mono muted">0:00.0</span>
+      </div>
+
+      <div id="yamlPanel" class="yaml" data-open="false">
+        <button id="yamlToggle" class="yaml-head" type="button" aria-expanded="false" aria-controls="yamlBody">
+          <svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
+          <span>YAML resultante</span>
+          <span id="yamlFile" class="mono muted"></span>
+          <span class="spacer"></span>
+          <span id="yamlCopy" class="btn small" role="button" tabindex="0">Copiar</span>
+        </button>
+        <pre id="yamlBody" class="yaml-body mono" hidden></pre>
+      </div>
+    </section>
+
+    <aside class="panel" aria-label="Controles">
+      <div class="panel-head">
+        <div class="field">
+          <label for="descInput">Descripción</label>
+          <input id="descInput" class="text" type="text" placeholder="Qué look produce este filtro" autocomplete="off">
+        </div>
+        <div class="panel-tools">
+          <button id="expandAll" class="link" type="button">Expandir todo</button>
+          <button id="collapseAll" class="link" type="button">Contraer</button>
+        </div>
+      </div>
+      <div id="accordion" class="accordion"></div>
+    </aside>
+  </main>
+
+  <dialog id="nameDialog" class="dialog">
+    <form method="dialog" id="nameForm">
+      <h3 id="nameTitle">Nombre del filtro</h3>
+      <p id="nameHelp" class="muted">Se guarda como <span class="mono">filtros/&lt;nombre&gt;.yaml</span>.</p>
+      <input id="nameInput" class="text mono" type="text" autocomplete="off" spellcheck="false" maxlength="40" aria-describedby="nameError">
+      <p id="nameError" class="error" role="alert"></p>
+      <div class="dialog-actions">
+        <button type="button" class="btn" data-close>Cancelar</button>
+        <button type="submit" class="btn primary" id="nameOk">Aceptar</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="confirmDialog" class="dialog">
+    <form method="dialog" id="confirmForm">
+      <h3 id="confirmTitle">¿Seguro?</h3>
+      <p id="confirmText" class="muted"></p>
+      <div class="dialog-actions">
+        <button type="button" class="btn" data-close>Cancelar</button>
+        <button type="submit" class="btn primary" id="confirmOk">Continuar</button>
+      </div>
+    </form>
+  </dialog>
+
+  <input id="fileInput" type="file" accept="image/*,video/*" hidden>
+  <div id="tooltip" class="tooltip" role="tooltip" hidden></div>
+  <div id="toasts" class="toasts" aria-live="polite"></div>
+  <script src="app.js"></script>
+</body>
+</html>

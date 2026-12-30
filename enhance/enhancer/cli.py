@@ -24,6 +24,7 @@ Mejora la calidad de videos y fotos en tu máquina, sin servicios en la nube.
 
   enhance.py <entrada> <salida> [opciones]    mejora un archivo o una carpeta
   enhance.py doctor                           revisa que todo esté instalado
+  enhance.py editor [imagen-o-video]          abre el editor visual de filtros
 
 La entrada nunca se modifica. Los resultados quedan en <salida>/enhanced/.
 Ctrl+C guarda el avance; repite el mismo comando para continuar."""
@@ -94,6 +95,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     console = Console()
     if args[:1] == ["doctor"]:
         return _doctor(console)
+    if args[:1] == ["editor"]:
+        return _editor(args[1:], console)
     filters = _load_filters()
     parsed = build_parser(filters).parse_args(args)
     try:
@@ -211,3 +214,16 @@ def _doctor(console: Console) -> int:
         console.print("[red]El diagnóstico aún no está instalado[/red] (falta enhancer/doctor.py).")
         return EXIT_MISSING
     return int(module.main())
+
+
+def _editor(args: list[str], console: Console) -> int:
+    """`editor [ruta]`: serve the visual filter editor and open the browser."""
+    if len(args) > 1:
+        console.print("[red]Error:[/red] uso: enhance.py editor [imagen-o-video]")
+        return EXIT_USAGE
+    path = Path(args[0]) if args else None
+    if path is not None and not path.is_file():
+        console.print(f"[red]Error:[/red] no existe el archivo: {path}")
+        return EXIT_USAGE
+    from enhancer.editor.server import serve
+    return serve(path, console=console)

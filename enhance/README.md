@@ -76,6 +76,28 @@ el color (0,94 × tiempo real) sobre 5,7 s de limpieza; con `sobrio` (reducción
 alta en la GPU) 26,6 s de filtro (0,38 × tiempo real). Las vistas previas de los 14 filtros tardan
 unos 8 s. Mira el reparto exacto con `--log`.
 
+## Editor de filtros
+
+```bash
+uv run enhance.py editor [imagen-o-video]
+```
+
+Abre en el navegador (solo en 127.0.0.1) un editor visual para crear y ajustar filtros mirando la
+imagen. Carga una foto o un video (arrastrando o eligiéndolo; con un video, un control elige el
+cuadro). La vista previa se renderiza en el servidor con el mismo motor que procesa los videos, sobre
+una versión reducida (~1080 px de alto), así que lo que ves es lo que obtienes; el divisor compara
+antes y después (teclas 1, 2 y 3: comparar, original, resultado).
+
+- Panel lateral con las 8 secciones del YAML: sliders con número editable, combobox (`quitar_bloques`,
+  `calidad` y los LUTs de `vendor/luts/` y `filtros/`), interruptores, mezcla de colores por color y
+  gradación con tono y saturación. Pasa el cursor por un control para ver su rango y su ayuda; doble
+  clic lo devuelve a neutro.
+- Barra superior: elegir un filtro, **Nuevo** (todo en neutro), **Duplicar** (fork con otro nombre),
+  **Guardar** (Ctrl+S), **Guardar como** y **Deshacer cambios** (vuelve a lo guardado).
+- Guardar valida con el mismo esquema, escribe `filtros/<nombre>.yaml` con los comentarios de rango y
+  efecto de cada campo y pide confirmación antes de sobrescribir. El panel "YAML resultante" muestra
+  el archivo que se escribiría. Ctrl+C en la terminal cierra el servidor.
+
 ## Qué se genera
 
 ```
