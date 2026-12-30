@@ -141,3 +141,44 @@ Calibración de `weight()` (segundos de CPU por segundo de video a 1920x1080): l
 medium 9.5, strong 26; `--stabilize` multiplica por 1.5 (la pasada de análisis es barata
 frente al encode). El costo crece con los píxeles: **`strong` en 4K puede tardar unas 30 veces
 la duración del video**; para videos largos usa `light` o `medium`. Ctrl+C guarda el avance.
+
+## Modo ai
+
+Escala videos y fotos con Real-ESRGAN (ncnn-vulkan) en la GPU integrada, sin nube.
+
+```bash
+python3 enhance.py <entrada> <salida> --mode ai                        # x2, modelo fast
+python3 enhance.py <entrada> <salida> --mode ai --scale 4 --model quality
+python3 enhance.py <entrada> <salida> --mode ai --dry-run              # solo el plan y la estimación
+```
+
+- **Modelos:** `fast` = `realesr-animevideov3` (x2/x3/x4 nativos); `quality` = `realesrgan-x4plus`
+  (solo x4 nativo: para x2/x3 escala x4 y reduce con ffmpeg lanczos, **mucho más lento**).
+- **Límite de resolución:** el resultado nunca pasa de 3840 px de lado largo (se reduce el factor
+  y se avisa); los originales de más de 1920 px de lado largo se saltan ("ya es de alta resolución").
+- **Fotos:** salen como PNG sin pérdida, con la orientación EXIF aplicada.
+- **Videos:** se procesan en tramos de 10 s (`CHUNK_SECONDS` en `enhancer/frames.py`). Cada tramo
+  extrae PNG, los escala, los codifica (HEVC) y borra los PNG; Ctrl+C y repetir el comando
+  continúa desde el último tramo terminado (el tramo a medias se rehace entero). El audio original
+  se conserva.
+- **Disco:** el pico es un tramo de PNG: unos 300 cuadros de entrada y 300 de salida (para el video
+  de muestra 576x1024 x2 ≈ 1 GB; en 1080p x2 varios GB). Si falta disco, baja `CHUNK_SECONDS`.
+
+### Tiempos medidos (Intel Arrow Lake iGPU, Vulkan, `-j 1:2:2`, tile auto)
+
+Muestra de 576x1024 (0.59 MP), 30 fps:
+
+| Modo | Velocidad | Costo por megapíxel-cuadro (`weight`) |
+|---|---|---|
+| `fast` x2 | 0.62 cuadros/s (5 s = 149 cuadros en 240 s) | 2.7 s a x2; crece con (factor/2)² |
+| `quality` x2 (x4 + reducción) | 0.06 cuadros/s (30 cuadros en 516 s) | 22.5 s a x4, recargo x1.3 si se reduce |
+
+Es decir, un video de 40 s a 30 fps con `fast` x2 tarda unos 32 minutos, y con `quality` unas
+5 horas: usa `quality` solo para fotos o clips cortos. `--dry-run` usa estos factores.
+
+### Ajustes y errores comunes
+
+- Constantes en `enhancer/stages/upscale.py`: `THREADS` (`-j`, por defecto `1:2:2`), `TILE`
+  (`-t`, 0 = automático; prueba 256 o 128 si Vulkan se queda sin memoria), `GPU_ID`.
+- "Real-ESRGAN falló": ejecuta `python3 enhance.py doctor` (¿hay GPU Vulkan? ¿están los modelos?).
+- La estimación de `--dry-run` del tamaño final no conoce el tope de 3840 px.

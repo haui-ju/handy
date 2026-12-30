@@ -1,0 +1,182 @@
+"""AI upscale stage: Real-ESRGAN (ncnn-vulkan) for videos and images."""
+from __future__ import annotations
+
+import threading
+from collections.abc import Callable
+from dataclasses import dataclass, replace
+from pathlib import Path
+
+from enhancer import frames, tools
+from enhancer.options import Options
+from enhancer.probe import MediaInfo
+from enhancer.stages.base import StageContext
+
+BINARY = "realesrgan-ncnn-vulkan"
+MODELS_TOOL = "realesrgan"
+GPU_ID = "0"
+THREADS = "1:2:2"           # load:proc:save threads; lower if the iGPU runs out of memory
+TILE = "0"                  # 0 = auto; try 256 or 128 if Vulkan fails with memory errors
+MAX_SIDE = 3840
+SKIP_ABOVE = 1920
+POLL_SECONDS = 1.0
+REDUCTION_SURCHARGE = 1.3   # quality x2/x3 renders x4 and then downsizes
+
+
+@dataclass(frozen=True)
+class ModelSpec:
+    name: str
+    native_scales: tuple[int, ...]
+    cost: float             # seconds per input megapixel-frame at ref_scale (calibrated)
+    ref_scale: int          # native factor at which `cost` was measured
+
+
+MODELS: dict[str, ModelSpec] = {
+    "fast": ModelSpec("realesr-animevideov3", (2, 3, 4), 2.7, 2),
+    "quality": ModelSpec("realesrgan-x4plus", (4,), 22.5, 4),
+}
+
+
+def displayed(info: MediaInfo) -> MediaInfo:
+    """Dimensions as displayed: sides swapped for 90/270 rotation."""
+    if info.rotation in (90, 270):
+        return replace(info, width=info.height, height=info.width)
+    return info
+
+
+def long_side(info: MediaInfo) -> int:
+    return max(info.width, info.height)
+
+
+def effective_scale(info: MediaInfo, scale: int) -> int | None:
+    """Largest factor <= scale keeping the long side within MAX_SIDE; None if not upscalable."""
+    side = long_side(info)
+    if side > SKIP_ABOVE:
+        return None
+    for factor in range(scale, 1, -1):
+        if side * factor <= MAX_SIDE:
+            return factor
+    return None
+
+
+def native_scale(spec: ModelSpec, scale: int) -> int:
+    """Factor passed to the binary: the requested one if native, else the largest native."""
+    return scale if scale in spec.native_scales else max(spec.native_scales)
+
+
+def output_size(info: MediaInfo, scale: int) -> tuple[int, int]:
+    """Final (width, height) as displayed, rounded down to even."""
+    shown = displayed(info)
+    return (shown.width * scale) // 2 * 2, (shown.height * scale) // 2 * 2
+
+
+def realesrgan_cmd(src: Path, dst: Path, spec: ModelSpec, scale: int) -> list[str | Path]:
+    return [tools.find(BINARY), "-i", src, "-o", dst, "-n", spec.name, "-s", str(scale),
+            "-f", "png", "-g", GPU_ID, "-j", THREADS, "-t", TILE,
+            "-m", tools.models_dir(MODELS_TOOL)]
+
+
+def downscale_filter(info: MediaInfo, spec: ModelSpec, scale: int) -> str | None:
+    """Lanczos reduction needed when the model's native factor exceeds the requested one."""
+    if native_scale(spec, scale) == scale:
+        return None
+    width, height = output_size(info, scale)
+    return f"scale={width}:{height}:flags=lanczos"
+
+
+def progress_fraction(counted: int, total: int) -> float:
+    return min(1.0, counted / total) if total else 0.0
+
+
+def _watch(out_dir: Path, report: Callable[[float], None], total: int,
+           stop: threading.Event) -> None:
+    last = 0.0
+    while not stop.wait(POLL_SECONDS):
+        last = max(last, progress_fraction(frames.count_frames(out_dir), total))
+        report(last)
+
+
+def _run_binary(cmd: list[str | Path], ctx: StageContext) -> None:
+    """Run Real-ESRGAN; a tool failure becomes a one-line Spanish message first."""
+    try:
+        tools.run(cmd, cancel=ctx.cancel)
+    except tools.ToolFailed as exc:
+        raise tools.ToolFailed(
+            "Real-ESRGAN falló; ejecuta `python3 enhance.py doctor` (GPU Vulkan o memoria; "
+            f"puedes bajar TILE en stages/upscale.py).\n{exc}"
+        ) from exc
+
+
+class UpscaleStage:
+    name = "upscale"
+
+    def skip_reason(self, info: MediaInfo, options: Options) -> str | None:
+        if long_side(info) > SKIP_ABOVE:
+            return "ya es de alta resolución"
+        return None
+
+    def output_suffix(self, info: MediaInfo) -> str:
+        return ".mp4" if info.kind == "video" else ".png"
+
+    def weight(self, info: MediaInfo, options: Options) -> float:
+        spec = MODELS[options.model]
+        scale = effective_scale(info, options.scale) or options.scale
+        surcharge = REDUCTION_SURCHARGE if native_scale(spec, scale) != scale else 1.0
+        megapixels = info.width * info.height / 1e6
+        pixels = (native_scale(spec, scale) / spec.ref_scale) ** 2
+        return (info.frame_count or 1) * megapixels * spec.cost * pixels * surcharge
+
+    def run(self, src: Path, dst: Path, info: MediaInfo, ctx: StageContext) -> None:
+        scale = effective_scale(info, ctx.options.scale)
+        if scale is None:
+            raise ValueError("Ya es de alta resolución; no se puede escalar con IA.")
+        if scale != ctx.options.scale:
+            ctx.report(f"factor reducido a x{scale} (límite {MAX_SIDE} px)", None)
+        spec = MODELS[ctx.options.model]
+        if info.kind == "image":
+            self._run_image(src, dst, info, ctx, spec, scale)
+        else:
+            self._run_video(src, dst, info, ctx, spec, scale)
+
+    def _run_video(self, src: Path, dst: Path, info: MediaInfo, ctx: StageContext,
+                   spec: ModelSpec, scale: int) -> None:
+        transform = _make_transform(ctx, spec, scale, len(frames.plan_chunks(info)))
+        frames.process_by_chunks(src, dst, info, ctx, transform, info.fps or 1.0,
+                                 video_filter=downscale_filter(info, spec, scale))
+
+    def _run_image(self, src: Path, dst: Path, info: MediaInfo, ctx: StageContext,
+                   spec: ModelSpec, scale: int) -> None:
+        ctx.workdir.mkdir(parents=True, exist_ok=True)
+        upright, raw = ctx.workdir / "upright.png", ctx.workdir / "scaled.png"
+        ffmpeg = tools.find("ffmpeg")
+        ctx.report("orientando imagen", None)
+        tools.run([ffmpeg, "-v", "error", "-nostdin", "-y", "-i", src, "-frames:v", "1", upright],
+                  cancel=ctx.cancel)
+        ctx.report("escalando con IA", None)
+        _run_binary(realesrgan_cmd(upright, raw, spec, native_scale(spec, scale)), ctx)
+        reduction = downscale_filter(info, spec, scale)
+        if reduction is None:
+            raw.replace(dst)
+            return
+        tools.run([ffmpeg, "-v", "error", "-nostdin", "-y", "-i", raw, "-vf", reduction,
+                   "-frames:v", "1", dst], cancel=ctx.cancel)
+
+
+def _make_transform(ctx: StageContext, spec: ModelSpec, scale: int,
+                    total_chunks: int) -> frames.Transform:
+    def transform(in_dir: Path, out_dir: Path, chunk: frames.Chunk) -> None:
+        total = frames.count_frames(in_dir)
+
+        def report(fraction: float) -> None:
+            ctx.report("escalando con IA", (chunk.index + 0.9 * fraction) / total_chunks)
+
+        stop = threading.Event()
+        watcher = threading.Thread(target=_watch, args=(out_dir, report, total, stop), daemon=True)
+        watcher.start()
+        try:
+            _run_binary(realesrgan_cmd(in_dir, out_dir, spec, native_scale(spec, scale)), ctx)
+        finally:
+            stop.set()
+            watcher.join()
+        report(1.0)
+
+    return transform

@@ -81,6 +81,7 @@ enhance/
 | `modo-limpieza` | `stages/clean.py` | `nucleo-cli` | 2 |
 | `modo-ia` | `frames.py`, `stages/upscale.py` | `nucleo-cli`, `instalacion-y-diagnostico` | 2 |
 | `interpolacion-fps` | `stages/interpolate.py` | `modo-ia` (usa `frames.py`) | 3 |
+| `gestion-con-uv` | `pyproject.toml` (`[project]`), `uv.lock`, guardia de arranque en `enhance.py`; ajusta `install.sh`, `doctor.py` y README | `instalacion-y-diagnostico`, `nucleo-cli` | 3 |
 
 Las dos changes de una misma ola se implementan en paralelo. `README.md` lo crea
 `nucleo-cli` con la sección general; cada change agrega su propia sección.
@@ -237,6 +238,20 @@ def process_by_chunks(src, dst, info, ctx, transform: Callable[[Path, Path, Chun
 
 `interpolacion-fps` reutiliza `process_by_chunks` con otro `transform`.
 
+Firmas reales tras `modo-ia`:
+
+- `extract(src, chunk, out_dir, ctx, *, fps)`: los cortes caen en números de cuadro exactos
+  (`frame_span(chunk, fps)`), así que los tramos no acumulan desfase.
+- `process_by_chunks(src, dst, info, ctx, transform, out_fps, video_filter=None)`: extrae cada
+  tramo a `fps` constante como `frame_%06d.png` en `in_dir`. `transform(in_dir, out_dir, chunk)`
+  debe dejar en `out_dir` (ya creado) cuadros `frame_%06d.png` numerados desde 1, a `out_fps`.
+  Para duplicar fps se pasa `out_fps = 2 * info.fps` y se escriben el doble de cuadros.
+- `video_filter` se aplica al ensamblar (p. ej. la reducción lanczos del modelo `quality`).
+- `assemble` recorta a dimensiones pares (yuv420p10le). Índices de tramo desde 0.
+  `CHUNK_SECONDS = 10`. `count_frames(dir)` sirve para medir avance.
+- El transform solo recibe `(in_dir, out_dir, chunk)`: si necesita el archivo original (p. ej. un
+  cuadro extra del tramo siguiente), lo captura en un closure desde `run()`.
+
 ### `state.py`
 
 ```python
@@ -293,8 +308,8 @@ trabajo intermedio se descarta.
     `realesrgan-ncnn-vulkan-20220424-ubuntu.zip` (unos 47 MB, incluye modelos).
   - RIFE: `nihui/rife-ncnn-vulkan` release `20221029`,
     `rife-ncnn-vulkan-20221029-ubuntu.zip` (unos 430 MB; se extrae solo `rife-v4.6`).
-- **Dependencias de Python: solo `rich`** (y `pytest` para los tests), instaladas con pacman.
-  Sin venv, sin PyTorch.
+- **Dependencias de Python: solo `rich`** (y `pytest`/`ruff` para desarrollo), gestionadas con uv
+  y fijadas en `uv.lock` (change `gestion-con-uv`). Sin PyTorch.
 - **Encode final con libx265 por CPU.** El encode por hardware (VAAPI) queda fuera de la v1.
 - **Límite de resolución:** el modo `ai` no produce nada mayor que 3840 px de lado
   largo. Si `scale` lo excede, se reduce el factor y se avisa; si el original ya pasa
