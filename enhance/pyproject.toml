@@ -1,4 +1,17 @@
-# Only tool configuration: the project is not packaged.
+[project]
+name = "enhance"
+version = "0.1.0"
+description = "Local video and photo quality enhancer"
+requires-python = ">=3.11"
+dependencies = ["rich>=13"]
+
+[dependency-groups]
+dev = ["pytest>=8", "ruff"]
+
+[tool.uv]
+# uv manages the environment and dependencies; the project is not built as a wheel.
+package = false
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"

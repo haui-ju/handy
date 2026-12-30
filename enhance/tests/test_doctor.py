@@ -64,7 +64,8 @@ def full_env(tmp_path, monkeypatch):
         "ffmpeg -hide_banner": [" V..... libx265  x265", " ... vidstabdetect  V->V  detect"],
         "vulkaninfo --summary": VULKAN_GPU,
     }
-    binaries = {"ffmpeg", "ffprobe", "vulkaninfo", "realesrgan-ncnn-vulkan", "rife-ncnn-vulkan"}
+    binaries = {"ffmpeg", "ffprobe", "vulkaninfo", "realesrgan-ncnn-vulkan", "rife-ncnn-vulkan",
+                "uv"}
 
     def install(**changes):
         fake = make_tools(
@@ -114,6 +115,27 @@ def test_rich_import_error(monkeypatch):
 
     monkeypatch.setattr(doctor.importlib, "import_module", fail)
     assert doctor.check_rich().status == "fail"
+
+
+def test_rich_failure_suggests_uv_sync(monkeypatch):
+    def fail(name):
+        raise ImportError(name)
+
+    monkeypatch.setattr(doctor.importlib, "import_module", fail)
+    assert doctor.check_rich().fix == "uv sync"
+
+
+def test_uv_present(full_env):
+    assert by_key(doctor.run_checks())["uv"].status == "ok"
+
+
+def test_uv_missing_is_warning_and_does_not_block(full_env):
+    full_env(binaries={"ffmpeg", "ffprobe", "vulkaninfo"})
+    results = by_key(doctor.run_checks())
+    assert results["uv"].status == "warn"
+    assert results["uv"].fix == "sudo pacman -S --needed uv"
+    assert results["ffmpeg"].status == "ok"
+    assert "clean" in doctor.available_modes(list(results.values()))
 
 
 def test_ffmpeg_missing(full_env):

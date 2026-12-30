@@ -10,8 +10,8 @@ import pytest
 SCRIPT = Path(__file__).resolve().parent.parent / "install.sh"
 
 
-def sh(*args: str) -> subprocess.CompletedProcess[str]:
-    env = {"PATH": "/usr/bin:/bin", "ENHANCE_SKIP_PACMAN": "1"}
+def sh(*args: str, path: str = "/usr/bin:/bin", **extra: str) -> subprocess.CompletedProcess[str]:
+    env = {"PATH": path, "ENHANCE_SKIP_PACMAN": "1", **extra}
     return subprocess.run(
         [str(SCRIPT), *args], capture_output=True, text=True, env=env, check=False
     )
@@ -32,6 +32,7 @@ def test_help_lists_options():
     result = sh("--help")
     assert result.returncode == 0
     assert "--no-ai" in result.stdout and "--no-rife" in result.stdout
+    assert "uv" in result.stdout and "ENHANCE_SKIP_UV=1" in result.stdout
 
 
 def test_unknown_option_fails():
@@ -42,3 +43,37 @@ def test_unknown_option_fails():
 
 def test_script_is_executable():
     assert SCRIPT.stat().st_mode & 0o111
+
+
+def test_skip_uv_creates_no_venv(tmp_path):
+    copy = tmp_path / "install.sh"
+    shutil.copy(SCRIPT, copy)
+    result = subprocess.run(
+        [str(copy), "--no-ai"], capture_output=True, text=True, check=False,
+        env={"PATH": "/usr/bin:/bin", "ENHANCE_SKIP_PACMAN": "1", "ENHANCE_SKIP_UV": "1"},
+    )
+    assert result.returncode == 0, result.stderr
+    assert not (tmp_path / ".venv").exists()
+
+
+def test_stale_lock_suggests_uv_lock(tmp_path):
+    fake = tmp_path / "bin" / "uv"
+    fake.parent.mkdir()
+    fake.write_text("#!/bin/sh\nexit 1\n")
+    fake.chmod(0o755)
+    result = sh("--no-ai", path=f"{fake.parent}:/usr/bin:/bin")
+    assert result.returncode != 0
+    assert "uv lock" in result.stderr
+
+
+def test_missing_uv_explains_how_to_install(tmp_path):
+    # /usr/bin may hold a uv on some machines; use a PATH with only the basics we need.
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    for tool in ("bash", "dirname", "env", "mktemp", "rm", "cat"):
+        found = shutil.which(tool)
+        if found:
+            (bindir / tool).symlink_to(found)
+    result = sh("--no-ai", path=str(bindir))
+    assert result.returncode != 0
+    assert "uv" in result.stderr and "pacman" in result.stderr

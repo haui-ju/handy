@@ -28,6 +28,8 @@ RIFE_MODEL = "rife-v4.6"
 ESRGAN_PROBE_MODEL = "realesr-animevideov3"
 PACMAN_FFMPEG = "sudo pacman -S --needed ffmpeg"
 INSTALL_FIX = "./install.sh"
+UV_SYNC_FIX = "uv sync"
+PACMAN_UV = "sudo pacman -S --needed uv"
 VULKAN_FIX = "sudo pacman -S --needed vulkan-intel vulkan-icd-loader vulkan-tools"
 
 
@@ -88,15 +90,22 @@ def check_python() -> CheckResult:
         return _ok("python", "Python", text)
     need = ".".join(str(part) for part in MIN_PYTHON)
     return _fail("python", "Python", f"Versión {text}; se requiere {need} o superior",
-                 "sudo pacman -S --needed python")
+                 UV_SYNC_FIX)
+
+
+def check_uv() -> CheckResult:
+    try:
+        path = tools.find("uv")
+    except tools.ToolMissing:
+        return _warn("uv", "uv", "No se encontró 'uv' (gestiona el entorno de Python)", PACMAN_UV)
+    return _ok("uv", "uv", str(path))
 
 
 def check_rich() -> CheckResult:
     try:
         importlib.import_module("rich")
     except ImportError:
-        return _fail("rich", "rich", "No se puede importar 'rich'",
-                     "sudo pacman -S --needed python-rich")
+        return _fail("rich", "rich", "No se puede importar 'rich'", UV_SYNC_FIX)
     return _ok("rich", "rich", "importable")
 
 
@@ -222,6 +231,7 @@ def check_gpu() -> CheckResult:
 
 
 CHECKS: tuple[tuple[str, str, Check], ...] = (
+    ("uv", "uv", check_uv),
     ("python", "Python", check_python),
     ("rich", "rich", check_rich),
     ("ffmpeg", "ffmpeg", check_ffmpeg),

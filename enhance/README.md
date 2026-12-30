@@ -10,15 +10,15 @@ Ctrl+C guarda el avance y repetir el mismo comando continúa.
 | `ai` | Real-ESRGAN: escala ×2/×3/×4 reconstruyendo detalle |
 | `--fps N` | RIFE: interpola cuadros (30 → 60) con cualquier modo |
 
-**Requisitos:** Python 3.11+, `ffmpeg`/`ffprobe` y `python-rich` (ver "Instalación").
+**Requisitos:** Python 3.11+, `ffmpeg`/`ffprobe` y [uv](https://docs.astral.sh/uv/), que instala `rich` en un entorno propio (ver "Instalación"). uv solo gestiona dependencias: no acelera el procesamiento, que lo hacen ffmpeg, Real-ESRGAN y RIFE.
 
 ## Uso
 
 ```bash
-python3 enhance.py <entrada> <salida> [opciones]
-python3 enhance.py <entrada> <salida> --dry-run   # solo muestra el plan y la estimación
-python3 enhance.py doctor                         # revisa que todo esté listo
-python3 enhance.py --help
+uv run enhance.py <entrada> <salida> [opciones]
+uv run enhance.py <entrada> <salida> --dry-run   # solo muestra el plan y la estimación
+uv run enhance.py doctor                         # revisa que todo esté listo
+uv run enhance.py --help
 ```
 
 - `<entrada>`: un archivo o una carpeta (recursiva). Nunca se modifica.
@@ -63,8 +63,8 @@ Un segundo Ctrl+C corta de inmediato.
 ## Tests
 
 ```bash
-python -m pytest -q     # usa videos sintéticos generados con ffmpeg
-ruff check .
+uv run pytest -q        # usa videos sintéticos generados con ffmpeg
+uv run ruff check .
 ```
 
 <!-- Las secciones de cada modo (limpieza, IA, interpolación) las agrega su propio change. -->
@@ -79,24 +79,25 @@ Todo lo necesario se instala con un solo comando, que se puede repetir sin probl
 
 Qué hace:
 
-1. En Arch Linux instala con `pacman` lo que falte: `ffmpeg`, `python`, `python-rich`, `python-pytest`, `vulkan-intel`, `vulkan-icd-loader`, `vulkan-tools`, `unzip` y `curl`. Si ya está todo, no usa `sudo`. En otras distribuciones imprime la lista para que la instales a mano.
-2. Descarga a `vendor/` los binarios de IA con versión fija (Real-ESRGAN `v0.2.5.0` y RIFE `20221029`), verifica su SHA-256 y borra los zips. De RIFE solo se conserva el modelo `rife-v4.6`.
-3. Al final muestra el diagnóstico (`python3 enhance.py doctor`).
+1. En Arch Linux instala con `pacman` lo que falte: `ffmpeg`, `vulkan-intel`, `vulkan-icd-loader`, `vulkan-tools`, `unzip`, `curl` y `uv` (si `uv` ya está en el `PATH`, por ejemplo en `~/.local/bin`, no se pide el paquete). Si ya está todo, no usa `sudo`. Ninguna librería de Python se instala con pacman. En otras distribuciones imprime la lista para que la instales a mano.
+2. Crea el entorno de Python en `.venv/` con `uv sync --frozen` (versiones fijadas en `uv.lock`, sin `sudo`). `ENHANCE_SKIP_UV=1` omite este paso; si `uv.lock` quedó desactualizado, ejecuta `uv lock`.
+3. Descarga a `vendor/` los binarios de IA con versión fija (Real-ESRGAN `v0.2.5.0` y RIFE `20221029`), verifica su SHA-256 y borra los zips. De RIFE solo se conserva el modelo `rife-v4.6`.
+4. Al final muestra el diagnóstico (`uv run enhance.py doctor`).
 
 | Opción      | Qué hace                                                        |
 | ----------- | --------------------------------------------------------------- |
-| `--no-ai`   | No descarga nada a `vendor/` (solo dependencias de sistema)     |
+| `--no-ai`   | No descarga nada a `vendor/` (solo sistema y entorno de Python) |
 | `--no-rife` | Omite RIFE (unos 430 MB); Real-ESRGAN sí se instala             |
 | `--help`    | Muestra el uso                                                  |
 
 `ruff` y `shellcheck` son opcionales (desarrollo): `sudo pacman -S --needed ruff shellcheck`.
 
-**Requisitos:** Linux, Python 3.11 o superior y, para los modos de IA, una GPU con Vulkan (en un Intel integrado basta `vulkan-intel`).
+**Requisitos:** Linux, `uv` (descarga un Python 3.11+ si el del sistema no alcanza) y, para los modos de IA, una GPU con Vulkan (en un Intel integrado basta `vulkan-intel`).
 
 ### Diagnóstico
 
 ```bash
-python3 enhance.py doctor
+uv run enhance.py doctor
 ```
 
 Imprime una tabla con ✓ (correcto), ✗ (falla) o ! (advertencia), el comando para arreglar cada fila y los modos disponibles (`clean`, `ai`, `fps`). Termina con código 0 si el modo `clean` puede correr. Si faltan los binarios de IA o la GPU, solo son advertencias: `clean` sigue funcionando.
@@ -109,10 +110,10 @@ da nitidez y, si se pide, estabiliza. Conserva el audio, los metadatos y la rota
 Las fotos no se procesan en este modo (usa `--mode ai`).
 
 ```bash
-python3 enhance.py ~/Videos ~/salida                      # preset medium
-python3 enhance.py ~/Videos ~/salida --preset light       # rápido, ruido leve
-python3 enhance.py ~/Videos ~/salida --preset strong      # el más agresivo y lento
-python3 enhance.py ~/Videos ~/salida --stabilize          # además estabiliza la cámara
+uv run enhance.py ~/Videos ~/salida                      # preset medium
+uv run enhance.py ~/Videos ~/salida --preset light       # rápido, ruido leve
+uv run enhance.py ~/Videos ~/salida --preset strong      # el más agresivo y lento
+uv run enhance.py ~/Videos ~/salida --stabilize          # además estabiliza la cámara
 ```
 
 | Preset | Ruido | Nitidez | Para qué |
@@ -123,7 +124,7 @@ python3 enhance.py ~/Videos ~/salida --stabilize          # además estabiliza l
 
 `--stabilize` hace dos pasadas (analiza el movimiento y luego corrige); recorta un poco el
 encuadre y no conviene en tomas de trípode o paneos. Requiere ffmpeg con `libvidstab`
-(`python3 enhance.py doctor` lo revisa). Si se interrumpe, el análisis guardado se reutiliza.
+(`uv run enhance.py doctor` lo revisa). Si se interrumpe, el análisis guardado se reutiliza.
 
 ### Tiempos medidos
 
@@ -147,9 +148,9 @@ la duración del video**; para videos largos usa `light` o `medium`. Ctrl+C guar
 Escala videos y fotos con Real-ESRGAN (ncnn-vulkan) en la GPU integrada, sin nube.
 
 ```bash
-python3 enhance.py <entrada> <salida> --mode ai                        # x2, modelo fast
-python3 enhance.py <entrada> <salida> --mode ai --scale 4 --model quality
-python3 enhance.py <entrada> <salida> --mode ai --dry-run              # solo el plan y la estimación
+uv run enhance.py <entrada> <salida> --mode ai                        # x2, modelo fast
+uv run enhance.py <entrada> <salida> --mode ai --scale 4 --model quality
+uv run enhance.py <entrada> <salida> --mode ai --dry-run              # solo el plan y la estimación
 ```
 
 - **Modelos:** `fast` = `realesr-animevideov3` (x2/x3/x4 nativos); `quality` = `realesrgan-x4plus`
@@ -180,5 +181,5 @@ Es decir, un video de 40 s a 30 fps con `fast` x2 tarda unos 32 minutos, y con `
 
 - Constantes en `enhancer/stages/upscale.py`: `THREADS` (`-j`, por defecto `1:2:2`), `TILE`
   (`-t`, 0 = automático; prueba 256 o 128 si Vulkan se queda sin memoria), `GPU_ID`.
-- "Real-ESRGAN falló": ejecuta `python3 enhance.py doctor` (¿hay GPU Vulkan? ¿están los modelos?).
+- "Real-ESRGAN falló": ejecuta `uv run enhance.py doctor` (¿hay GPU Vulkan? ¿están los modelos?).
 - La estimación de `--dry-run` del tamaño final no conoce el tope de 3840 px.

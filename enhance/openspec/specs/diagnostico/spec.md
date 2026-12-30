@@ -7,7 +7,7 @@ Decirle al usuario, antes de procesar nada, qué falta en su máquina, cómo arr
 ## Requirements
 
 ### Requirement: Comando de diagnóstico
-`python3 enhance.py doctor` SHALL revisar el entorno e imprimir una tabla en español con una fila por chequeo y un estado: ✓ (correcto), ✗ (falla) o ! (advertencia).
+`uv run enhance.py doctor` SHALL revisar el entorno e imprimir una tabla en español con una fila por chequeo y un estado: ✓ (correcto), ✗ (falla) o ! (advertencia).
 
 #### Scenario: Entorno completo
 - **WHEN** todo está instalado y hay GPU Vulkan
@@ -18,7 +18,7 @@ Decirle al usuario, antes de procesar nada, qué falta en su máquina, cómo arr
 - **THEN** la tabla sigue siendo legible y conserva los símbolos de estado
 
 ### Requirement: Chequeos del modo clean
-El diagnóstico SHALL verificar Python 3.11 o superior, que `rich` se pueda importar, y que ffmpeg y ffprobe existan y ffmpeg incluya el codificador libx265 y el filtro vidstab.
+El diagnóstico SHALL verificar que `uv` esté instalado, Python 3.11 o superior, que `rich` se pueda importar, y que ffmpeg y ffprobe existan y ffmpeg incluya el codificador libx265 y el filtro vidstab. Las sugerencias para corregir dependencias de Python MUST indicar `uv sync`, no pacman.
 
 #### Scenario: ffmpeg sin libx265
 - **WHEN** ffmpeg está instalado pero no tiene libx265
@@ -31,6 +31,14 @@ El diagnóstico SHALL verificar Python 3.11 o superior, que `rich` se pueda impo
 #### Scenario: Python antiguo
 - **WHEN** la versión de Python es menor a 3.11
 - **THEN** la fila muestra ✗ indicando la versión requerida
+
+#### Scenario: uv ausente
+- **WHEN** `uv` no se encuentra
+- **THEN** la fila de uv muestra ! con `sudo pacman -S --needed uv`, sin impedir los demás chequeos
+
+#### Scenario: rich no importable
+- **WHEN** `rich` no se puede importar
+- **THEN** la fila muestra ✗ con la sugerencia `uv sync`
 
 ### Requirement: Chequeos de las herramientas de IA
 El diagnóstico SHALL verificar Real-ESRGAN con sus modelos, RIFE con el modelo `rife-v4.6`, y que haya una GPU visible por Vulkan. Si `vulkaninfo` no está disponible, SHALL comprobarlo ejecutando Real-ESRGAN sobre una imagen mínima generada. Estas faltas MUST ser advertencias (!) con el comando de arreglo, no fallos.

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Instala las dependencias de enhance: paquetes de sistema y binarios de IA en vendor/.
+# Instala las dependencias de enhance: paquetes de sistema, entorno de Python (uv)
+# y binarios de IA en vendor/.
 # Es idempotente: repetirlo solo completa lo que falta.
 set -euo pipefail
 
@@ -13,8 +14,7 @@ RIFE_URL="https://github.com/nihui/rife-ncnn-vulkan/releases/download/20221029/r
 RIFE_SHA256="1e2c7ee7fa7daa326542d50622f0afedc80cf6f1858bda411d16385ffa5cdf68"
 RIFE_MODEL="rife-v4.6"
 
-PACMAN_PACKAGES=(ffmpeg python python-rich python-pytest vulkan-intel
-  vulkan-icd-loader vulkan-tools unzip curl)
+PACMAN_PACKAGES=(ffmpeg vulkan-intel vulkan-icd-loader vulkan-tools unzip curl uv)
 OPTIONAL_PACKAGES=(ruff shellcheck)
 
 WITH_AI=1
@@ -26,7 +26,8 @@ usage() {
   cat <<'USAGE'
 Uso: ./install.sh [opciones]
 
-Instala las dependencias de sistema (pacman en Arch) y descarga a vendor/
+Instala las dependencias de sistema (pacman en Arch), crea el entorno de
+Python con uv (uv sync --frozen, versiones de uv.lock) y descarga a vendor/
 los binarios de Real-ESRGAN y RIFE, verificando su SHA-256.
 
 Opciones:
@@ -36,6 +37,7 @@ Opciones:
 
 Variable de entorno:
   ENHANCE_SKIP_PACMAN=1   no usa pacman: solo informa los paquetes faltantes
+  ENHANCE_SKIP_UV=1       no crea el entorno de Python (omite uv sync)
 USAGE
 }
 
@@ -70,10 +72,16 @@ is_arch() {
   [[ -f /etc/arch-release ]] || command -v pacman >/dev/null 2>&1
 }
 
+# Un uv ya presente en el PATH (pacman, ~/.local/bin, etc.) cuenta como instalado.
+package_installed() {
+  if [[ "$1" == "uv" ]] && command -v uv >/dev/null 2>&1; then return 0; fi
+  pacman -Q "$1" >/dev/null 2>&1
+}
+
 missing_packages() {
   local pkg
   for pkg in "$@"; do
-    pacman -Q "$pkg" >/dev/null 2>&1 || printf '%s\n' "$pkg"
+    package_installed "$pkg" || printf '%s\n' "$pkg"
   done
 }
 
@@ -191,16 +199,30 @@ install_ai_binaries() {
   install_rife
 }
 
+# --- Entorno de Python (uv) ---------------------------------------------------
+setup_python_env() {
+  if [[ "${ENHANCE_SKIP_UV:-0}" == "1" ]]; then
+    log "Entorno de Python: omitido (ENHANCE_SKIP_UV=1)."
+    return 0
+  fi
+  command -v uv >/dev/null 2>&1 ||
+    die "uv no está instalado. En Arch: sudo pacman -S --needed uv. En otras distribuciones: https://docs.astral.sh/uv/getting-started/installation/"
+  log "Creando el entorno de Python con uv..."
+  (cd "$ROOT" && uv sync --frozen) ||
+    die "uv sync falló. Si uv.lock está desactualizado, ejecuta: uv lock"
+}
+
 run_doctor() {
-  if [[ -f "$ROOT/enhance.py" ]]; then
+  if [[ -f "$ROOT/enhance.py" ]] && command -v uv >/dev/null 2>&1; then
     log ""
-    python3 "$ROOT/enhance.py" doctor || true
+    (cd "$ROOT" && uv run enhance.py doctor) || true
   fi
 }
 
 main() {
   parse_args "$@"
   install_system_packages
+  setup_python_env
   install_ai_binaries
   report_missing_after_skip
   run_doctor

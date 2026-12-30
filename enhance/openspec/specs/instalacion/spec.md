@@ -7,15 +7,19 @@ Dejar la máquina lista para usar `enhance` con un solo comando repetible: depen
 ## Requirements
 
 ### Requirement: Instalación de dependencias de sistema
-El instalador SHALL instalar con pacman los paquetes necesarios cuando se ejecuta en Arch Linux, sin reinstalar los que ya están. En otras distribuciones MUST imprimir la lista de paquetes a instalar y continuar con la descarga de binarios.
+El instalador SHALL instalar con pacman solo los paquetes de sistema necesarios cuando se ejecuta en Arch Linux (ffmpeg, soporte Vulkan para Intel, unzip, curl y uv), sin reinstalar los que ya están, y MUST NOT instalar librerías de Python con pacman. En otras distribuciones MUST imprimir la lista de paquetes a instalar y continuar con el resto de los pasos.
 
 #### Scenario: Arch Linux
 - **WHEN** el usuario ejecuta `./install.sh` en Arch
-- **THEN** se instalan ffmpeg, python, rich, pytest, soporte Vulkan para Intel, unzip y curl, omitiendo los ya instalados
+- **THEN** se instalan ffmpeg, el soporte Vulkan para Intel, unzip, curl y uv, omitiendo los ya instalados, y no se instala ningún paquete `python-*`
 
 #### Scenario: Otra distribución
 - **WHEN** el usuario ejecuta `./install.sh` en un sistema que no es Arch
-- **THEN** se imprime la lista de paquetes a instalar manualmente y el script continúa con los binarios de IA
+- **THEN** se imprime la lista de paquetes a instalar manualmente y el script continúa con el entorno de Python y los binarios de IA
+
+#### Scenario: Todo instalado
+- **WHEN** todos los paquetes de sistema ya están instalados
+- **THEN** el instalador no pide la contraseña de sudo
 
 ### Requirement: Descarga verificada de binarios de IA
 El instalador SHALL descargar las versiones fijadas de Real-ESRGAN y RIFE, verificar el SHA-256 de cada zip antes de extraerlo y colocar los binarios en `vendor/bin/` con permiso de ejecución y los modelos en `vendor/models/realesrgan/` y `vendor/models/rife/`. De RIFE MUST conservarse solo el modelo `rife-v4.6`. Los zips MUST borrarse al terminar.
@@ -63,11 +67,11 @@ El instalador SHALL aceptar `--no-ai` (no descarga nada a `vendor/`), `--no-rife
 - **THEN** se imprime un error y el uso, y el código de salida es distinto de 0
 
 ### Requirement: Cierre con diagnóstico
-Al terminar, si existe `enhance.py`, el instalador SHALL ejecutar `python3 enhance.py doctor` para mostrar el estado final.
+Al terminar, si existe `enhance.py`, el instalador SHALL ejecutar `uv run enhance.py doctor` para mostrar el estado final.
 
 #### Scenario: Con punto de entrada
 - **WHEN** termina la instalación y `enhance.py` existe
-- **THEN** se muestra la tabla del diagnóstico
+- **THEN** se muestra la tabla del diagnóstico ejecutada dentro del entorno de uv
 
 #### Scenario: Sin punto de entrada
 - **WHEN** `enhance.py` aún no existe
@@ -79,3 +83,18 @@ Al terminar, si existe `enhance.py`, el instalador SHALL ejecutar `python3 enhan
 #### Scenario: Después de instalar
 - **WHEN** se instalan los binarios y se corren los tests
 - **THEN** `git status` no muestra archivos de `vendor/`, `__pycache__/` ni `.pytest_cache/`
+
+### Requirement: Entorno de Python con uv
+El instalador SHALL crear o actualizar el entorno de Python del proyecto con `uv sync`, usando las versiones fijadas en `uv.lock`, sin `sudo`. El entorno MUST quedar dentro de `enhance/` e ignorado por git.
+
+#### Scenario: Primera instalación
+- **WHEN** se ejecuta `./install.sh` y no existe el entorno
+- **THEN** queda un entorno con `rich`, `pytest` y `ruff` en las versiones de `uv.lock`, y `uv run enhance.py --help` funciona
+
+#### Scenario: Segunda ejecución
+- **WHEN** se ejecuta `./install.sh` otra vez con el entorno al día
+- **THEN** `uv sync` no descarga nada y el código de salida es 0
+
+#### Scenario: uv ausente fuera de Arch
+- **WHEN** uv no está instalado y no se puede instalar con pacman
+- **THEN** el instalador termina con un mensaje en español que indica cómo instalar uv
