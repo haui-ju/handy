@@ -1,0 +1,215 @@
+"""Frame interpolation stage: RIFE (ncnn-vulkan) raises the frame rate of videos.
+
+How `rife-ncnn-vulkan -i <dir of M frames> -n <T>` spaces its output (measured on this
+machine, task 3.2): output frame k (k = 0..T-1) is the interpolation at input time
+`k * M / T`, in input-frame units, clamped to the last input frame. So the first output
+is the first input, and with an integer ratio the originals reappear at exact positions;
+when `k * M / T` runs past `M - 1` the last input frame is repeated (T = 2M gives
+`... last, last`). Hence an output step of `fps / N` needs `T = round(M * N / fps)`.
+
+Chunk boundaries: each chunk gets a few extra "lookahead" frames from the next chunk, so the
+outputs near its end are true interpolations towards the next chunk instead of repeats of
+the last frame. Only the first `m = frame_span(chunk, N)` outputs are kept; the next chunk
+generates its own first frame, so nothing is duplicated or lost. The number of lookahead
+frames (1..MAX_LOOKAHEAD) is the one whose `M * N / fps` is closest to an integer, which
+keeps the rounding of `T` from shifting the output grid (< 0.1 output frame at the boundary).
+
+Speed measured on the Arrow Lake iGPU (task 3.2): a 10 s, 576x1024, 30 -> 60 fps chunk
+(600 output frames, 0.59 MP each) takes 37.5 s end to end (extract + RIFE + HEVC encode),
+about 0.106 s per output megapixel-frame; COST_PER_MEGAPIXEL_FRAME rounds that to 0.11.
+"""
+from __future__ import annotations
+
+import shutil
+import threading
+from collections.abc import Callable
+from pathlib import Path
+
+from enhancer import frames, tools
+from enhancer.options import Options
+from enhancer.probe import MediaInfo
+from enhancer.stages.base import StageContext
+
+BINARY = "rife-ncnn-vulkan"
+MODELS_TOOL = "rife"
+MODEL = "rife-v4.6"
+MAX_FPS = 120
+GPU_ID = "0"
+THREADS = "1:2:2"           # load:proc:save threads
+MAX_LOOKAHEAD = 8           # candidate extra frames taken from the next chunk
+POLL_SECONDS = 1.0
+COST_PER_MEGAPIXEL_FRAME = 0.11  # seconds per output megapixel-frame (measured, see docstring)
+SAME_RATE_MARGIN = 0.5      # N <= fps + margin counts as "already that rate" (29.97 vs 30)
+
+Rife = Callable[[Path, Path, int, StageContext], None]   # (in_dir, out_dir, T, ctx)
+
+
+def effective_target(requested: int | float) -> int:
+    """Clamp N to MAX_FPS; N < 1 is an error."""
+    if requested < 1:
+        raise ValueError("--fps debe ser un entero mayor o igual a 1.")
+    return min(int(requested), MAX_FPS)
+
+
+def skip_text(info: MediaInfo, requested: int | None) -> str | None:
+    if info.kind != "video":
+        return "solo se interpola video"
+    if requested is None:
+        return "no se pidió --fps"
+    target = effective_target(requested)
+    if target <= (info.fps or 0.0) + SAME_RATE_MARGIN:
+        return f"ya tiene {target} fps o más"
+    return None
+
+
+def output_count(chunk: frames.Chunk, target: int) -> int:
+    """Output frames of a chunk; cumulative rounding so the total never drifts."""
+    return frames.frame_span(chunk, target)[1]
+
+
+def rife_count(inputs: int, fps: float, target: int) -> int:
+    """T for `-n`: output step of fps/target input frames over `inputs` frames."""
+    return max(1, round(inputs * target / fps))
+
+
+def lookahead_count(n_in: int, available: int, fps: float, target: int) -> int:
+    """Lookahead frames (0..available) whose total makes `T` closest to an exact ratio."""
+    if available <= 0:
+        return 0
+    best = min(range(1, min(MAX_LOOKAHEAD, available) + 1),
+               key=lambda extra: _ratio_error(n_in + extra, fps, target))
+    return best
+
+
+def _ratio_error(inputs: int, fps: float, target: int) -> float:
+    ideal = inputs * target / fps
+    return abs(ideal - round(ideal)) / ideal
+
+
+def target_counts(n_in: int, lookahead: int, fps: float, target: int) -> tuple[int, int]:
+    """(inputs M given to RIFE, T for -n) for a chunk with `n_in` frames and `lookahead` extra."""
+    inputs = n_in + lookahead
+    return inputs, rife_count(inputs, fps, target)
+
+
+def rife_cmd(in_dir: Path, out_dir: Path, count: int) -> list[str | Path]:
+    model = tools.models_dir(MODELS_TOOL) / MODEL
+    return [tools.find(BINARY), "-i", in_dir, "-o", out_dir, "-m", model,
+            "-n", str(count), "-f", frames.FRAME_PATTERN, "-g", GPU_ID, "-j", THREADS]
+
+
+def run_rife(in_dir: Path, out_dir: Path, count: int, ctx: StageContext) -> None:
+    """Run RIFE; a tool failure becomes a Spanish message with a hint first."""
+    try:
+        tools.run(rife_cmd(in_dir, out_dir, count), cancel=ctx.cancel)
+    except tools.ToolFailed as exc:
+        raise tools.ToolFailed(
+            "RIFE falló; ejecuta `python3 enhance.py doctor` (GPU Vulkan o memoria; "
+            f"prueba con --scale menor si usas el modo ai).\n{exc}"
+        ) from exc
+
+
+def _watch(out_dir: Path, report: Callable[[float], None], total: int,
+           stop: threading.Event) -> None:
+    last = 0.0
+    while not stop.wait(POLL_SECONDS):
+        last = max(last, min(1.0, frames.count_frames(out_dir) / total) if total else 0.0)
+        report(last)
+
+
+def _next_chunk(src_chunks: list[frames.Chunk], chunk: frames.Chunk) -> frames.Chunk | None:
+    following = chunk.index + 1
+    return src_chunks[following] if following < len(src_chunks) else None
+
+
+def _add_lookahead(src: Path, nxt: frames.Chunk, wanted: int, in_dir: Path, first_number: int,
+                   ctx: StageContext, fps: float) -> int:
+    """Copy the first `wanted` frames of the next chunk into `in_dir`; return how many."""
+    scratch = in_dir.parent / "lookahead"
+    probe_chunk = frames.Chunk(nxt.index, nxt.start, wanted / fps)
+    try:
+        frames.extract(src, probe_chunk, scratch, ctx, fps=fps)
+        picked = sorted(scratch.glob("*.png"))[:wanted]
+        for offset, png in enumerate(picked):
+            shutil.copyfile(png, in_dir / (frames.FRAME_PATTERN % (first_number + offset)))
+        return len(picked)
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+
+
+def _trim(out_dir: Path, keep: int) -> None:
+    """Delete outputs past the first `keep` (they belong to the lookahead / next chunk)."""
+    for png in sorted(out_dir.glob("*.png"))[keep:]:
+        png.unlink()
+
+
+def make_transform(ctx: StageContext, src: Path, info: MediaInfo, target: int,
+                   rife: Rife) -> frames.Transform:
+    fps = info.fps or 1.0
+    chunks = frames.plan_chunks(info)
+
+    def transform(in_dir: Path, out_dir: Path, chunk: frames.Chunk) -> None:
+        n_in = frames.count_frames(in_dir)
+        nxt = _next_chunk(chunks, chunk)
+        available = frames.frame_span(nxt, fps)[1] if nxt else 0
+        extra = lookahead_count(n_in, available, fps, target)
+        if nxt and extra:
+            extra = _add_lookahead(src, nxt, extra, in_dir, n_in + 1, ctx, fps)
+        _, count = target_counts(n_in, extra, fps, target)
+        keep = output_count(chunk, target)
+        _run_watched(rife, in_dir, out_dir, count, ctx, chunk.index, len(chunks))
+        _trim(out_dir, keep)
+
+    return transform
+
+
+def _run_watched(rife: Rife, in_dir: Path, out_dir: Path, count: int, ctx: StageContext,
+                 index: int, total_chunks: int) -> None:
+    def report(fraction: float) -> None:
+        ctx.report("interpolando cuadros", (index + 0.9 * fraction) / total_chunks)
+
+    stop = threading.Event()
+    watcher = threading.Thread(target=_watch, args=(out_dir, report, count, stop), daemon=True)
+    watcher.start()
+    try:
+        rife(in_dir, out_dir, count, ctx)
+    finally:
+        stop.set()
+        watcher.join()
+    report(1.0)
+
+
+class InterpolateStage:
+    name = "interpolate"
+
+    def skip_reason(self, info: MediaInfo, options: Options) -> str | None:
+        return skip_text(info, options.fps)
+
+    def output_suffix(self, info: MediaInfo) -> str:
+        return ".mp4"
+
+    def weight(self, info: MediaInfo, options: Options) -> float:
+        target = effective_target(options.fps or 1)
+        out_frames = (info.duration or 0.0) * target
+        megapixels = info.width * info.height / 1e6
+        return out_frames * megapixels * COST_PER_MEGAPIXEL_FRAME
+
+    def run(self, src: Path, dst: Path, info: MediaInfo, ctx: StageContext) -> None:
+        requested = ctx.options.fps
+        if requested is None:
+            raise ValueError("La etapa interpolate necesita --fps.")
+        target = effective_target(requested)
+        if target != requested:
+            ctx.report(f"--fps limitado a {MAX_FPS}", None)
+        _check_installed()
+        transform = make_transform(ctx, src, info, target, run_rife)
+        frames.process_by_chunks(src, dst, info, ctx, transform, float(target))
+
+
+def _check_installed() -> None:
+    """Fail early with the Spanish ToolMissing message if RIFE or its model is absent."""
+    tools.find(BINARY)
+    if not (tools.models_dir(MODELS_TOOL) / MODEL).is_dir():
+        raise tools.ToolMissing(
+            f"Falta el modelo {MODEL} de RIFE. Ejecuta ./install.sh o `python3 enhance.py doctor`."
+        )

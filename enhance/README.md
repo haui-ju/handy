@@ -183,3 +183,33 @@ Es decir, un video de 40 s a 30 fps con `fast` x2 tarda unos 32 minutos, y con `
   (`-t`, 0 = automático; prueba 256 o 128 si Vulkan se queda sin memoria), `GPU_ID`.
 - "Real-ESRGAN falló": ejecuta `uv run enhance.py doctor` (¿hay GPU Vulkan? ¿están los modelos?).
 - La estimación de `--dry-run` del tamaño final no conoce el tope de 3840 px.
+
+## Más cuadros por segundo
+
+`--fps N` sube la tasa de cuadros generando cuadros intermedios con IA (RIFE, modelo
+`rife-v4.6`, por GPU Vulkan). Funciona con cualquier modo y siempre va al final de la cadena
+(primero `clean` o `ai`, después la interpolación):
+
+```
+uv run enhance.py video.mp4 salida --fps 60                        # 30 -> 60 fps
+uv run enhance.py video25.mp4 salida --fps 60                      # 25 -> 60 fps (razón no entera)
+uv run enhance.py video.mp4 salida --mode ai --scale 2 --fps 60    # escalar e interpolar
+```
+
+Reglas:
+
+- Si N es menor o igual a la tasa del video (con margen de medio cuadro: 29.97 cuenta como 30),
+  la etapa se omite con un aviso y el archivo no se marca como fallido.
+- N se limita a 120 (se avisa); `--fps` menor que 1 es un error.
+- Solo se interpolan videos; las fotos pasan sin cambio por esta etapa.
+- El audio, los metadatos y la duración se conservan (diferencia máxima de un cuadro de salida).
+- Como el resto del video, se procesa por tramos de 10 s: Ctrl+C guarda el avance y repetir el
+  comando continúa. Cada tramo usa cuadros del tramo siguiente para que no haya tirones en la unión.
+
+Tiempo aproximado (Intel Arrow Lake iGPU): unos 0.11 s por megapíxel de salida y cuadro, es decir
+un video de 40 s, 576x1024, de 30 a 60 fps tarda unos 2.5 minutos de interpolación (y un video
+vertical 1080p unas 3.5 veces más). Combinado con `--mode ai` el costo lo domina Real-ESRGAN, y RIFE
+corre sobre cuadros más grandes.
+
+Limitación conocida: en cortes de escena abruptos pueden aparecer fantasmas de uno o pocos
+cuadros; la versión actual no detecta los cortes.
