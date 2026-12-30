@@ -84,11 +84,22 @@ def _ascii_upper(text: str) -> str:
     return unicodedata.normalize("NFD", text).encode("ascii", "ignore").decode().upper()
 
 
+def _organization(grade: Grade) -> list[str]:
+    """`familia` and `orden` lines, commented like every other field."""
+    fields = {spec.name: spec for spec in dataclasses.fields(Grade)}
+    familia, orden = fields["familia"].metadata, fields["orden"].metadata
+    options = " | ".join(familia["options"])
+    return [
+        _line(f"familia: {_quoted(grade.familia)}", f"# {options} · {familia['help']}", 39),
+        _line(f"orden: {_number(grade.orden)}", _comment(orden), 39)]
+
+
 def dump(grade: Grade) -> str:
     """Complete commented YAML of `grade`: header, name, description, 8 numbered sections."""
     lines = [RULE, *(line.format(name=grade.name) for line in HEADER), RULE,
              _line(f"nombre: {grade.name}", "# debe coincidir con el nombre del archivo", 39),
-             f"descripcion: {_quoted(grade.description)}"]
+             f"descripcion: {_quoted(grade.description)}",
+             *_organization(grade)]
     for spec in dataclasses.fields(Grade):
         if spec.name not in SECTIONS:
             continue

@@ -7,6 +7,8 @@
 # ==========================================================================
 nombre: documental                     # debe coincidir con el nombre del archivo
 descripcion: "Película documental: Kodak Portra 400 NC, color honesto y grano suave (LUT). Necesita ./install.sh --luts."
+familia: "natural"                     # original | natural | luminosa | fria | neutra | intensa | calida | cine | suave | estilizada | bn · agrupa filtros parecidos para compararlos (vacío = sin familia, va antes de bn)
+orden: 20                              # 0..99  posición dentro de la familia, de más suave (0) a más fuerte (99)
 
 # 1. CORRECCION: arreglos técnicos antes de dar estilo (se miden una vez por archivo)
 correccion:

@@ -65,3 +65,10 @@ def test_to_values_is_plain_data() -> None:
     assert values["correccion"]["quitar_bloques"] == "no"
     assert values["curva"]["maestra"] == ""
     assert "path" not in values["lut"]
+
+
+def test_family_and_order_are_written_with_comments() -> None:
+    text = dump(Grade(name="mio", familia="fria", orden=20))
+    assert 'familia: "fria"' in text and "original | natural | luminosa" in text
+    assert "orden: 20" in text and "0..99" in text
+    assert to_values(Grade(name="mio")).keys() >= {"basico"}

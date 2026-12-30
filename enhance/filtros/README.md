@@ -15,6 +15,19 @@ idéntica. **[aproximado]** marca los controles que son una imitación más floj
 El orden de trabajo es el de un colorista: 1 corrección, 2 básico, 3 curva, 4 mezcla de colores,
 5 gradación de color, 6 LUT, 7 detalle, 8 efectos.
 
+## Orden de la lista: `familia` y `orden`
+
+Dos campos opcionales, arriba del todo, ordenan la lista (terminal, vistas previas, editor y `--help`)
+para que los filtros parecidos queden juntos y se comparen por vecinos:
+
+- `familia`: `original`, `natural`, `luminosa`, `fria`, `neutra`, `intensa`, `calida`, `cine`, `suave`,
+  `estilizada` o `bn` (este es el orden). `normal` va siempre primero y `bn` al final; un filtro sin
+  `familia` va justo antes de `bn`.
+- `orden`: 0 a 99 dentro de la familia, de más suave a más fuerte (por defecto 50; a igualdad, por nombre).
+
+Solo organizan: **no cambian la imagen ni cuentan para reprocesar** (no entran en la huella), así que
+editarlos no obliga a volver a procesar nada.
+
 ## 1. `correccion`
 
 | Campo | Rango | Efecto |

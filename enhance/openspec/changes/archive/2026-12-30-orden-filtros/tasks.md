@@ -1,0 +1,8 @@
+# Tasks
+
+## 1. Orden
+
+- [x] 1.1 Agregar `familia` (opción validada, con metadatos de etiqueta y ayuda) y `orden` (entero de 0 a 99) al esquema y a `yaml_writer` (con comentario), y ordenar `FilterSet.filters` según el spec. Verifica: tests del orden (normal primero, bn al final, sin familia antes de bn, desempate por nombre) y de ida y vuelta de `yaml_writer`.
+- [x] 1.2 Asignar familia y orden a los 24 YAML (de más suave a más fuerte dentro de cada familia), según la tabla de la propuesta acordada con el usuario: original: normal; natural: natural, documental; luminosa: luminoso, claro-aireado, comercial; fria: invierno, pelicula-fria, editorial; neutra: sobrio, moody; intensa: vivido, energia, ektar-vivo; calida: pelicula-calida, hora-dorada, retro-70; cine: cine, teal-naranja; suave: mate-pastel; estilizada: neon-noche; bn: bn-clasico, bn-contraste, bn-dramatico. Ajustar el orden interno mirando las vistas previas si hace falta. Verifica: test con el orden completo esperado.
+- [x] 1.3 El editor muestra y permite editar `familia` y `orden` (combobox y número), y su combobox de filtros respeta el orden. Comprobar con Playwright. Regenerar las vistas previas del usuario (`preview.generate` sobre `/home/fer/Downloads/video_2026-12-29_21-19-00.mp4` con salida en `/home/fer/Downloads`) y revisar el mosaico. Actualizar `filtros/README.md`. Verifica: `uv run pytest -q` de grading, editor y preview, y `uv run ruff check`.
+- [x] 1.4 Editor: todas las secciones del panel arrancan contraídas y el filtro por defecto al abrir es `normal` (antes `invierno`). Verificado con Playwright. Nota de diseño: `familia` y `orden` no entran en la huella (no cambian la imagen).

@@ -26,12 +26,14 @@ def test_file_input_creates_folders_next_to_the_video(tmp_path, video_progressiv
     shutil.copyfile(video_progressive, movie)
     folder = preview.generate(movie, tmp_path / "out", FILTERS, console=QUIET)
     assert folder == tmp_path / "filtros"
-    assert len(FILTERS) == 14
+    assert len(FILTERS) >= 24
+    assert list(FILTERS)[0] == "normal" and list(FILTERS)[-3:] == [
+        "bn-clasico", "bn-contraste", "bn-dramatico"]
     for name in FILTERS:
         assert sorted(p.name for p in (folder / name).iterdir()) == ["1.jpg", "2.jpg", "3.jpg"]
     assert not (tmp_path / "out").exists()
     page = (folder / "index.html").read_text(encoding="utf-8")
-    assert page.count('class="cell"') == 14 * 3 and 'src="invierno/2.jpg"' in page
+    assert page.count('class="cell"') == len(FILTERS) * 3 and 'src="invierno/2.jpg"' in page
 
 
 @needs_ffmpeg

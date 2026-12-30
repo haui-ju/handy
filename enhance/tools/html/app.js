@@ -47,6 +47,7 @@ function debounce(fn, ms) {
 const state = {
   schema: null, luts: [], filters: [], errors: {},
   name: null, persisted: false, description: "", baseDescription: "",
+  familia: "", baseFamilia: "", orden: 50, baseOrden: 50,
   values: null, base: null, defaults: null,
   source: null, mode: "compare", split: 50,
 };
@@ -76,7 +77,8 @@ function isModified(path, field) {
 }
 const isDirty = () =>
   !state.persisted || JSON.stringify(state.values) !== JSON.stringify(state.base) ||
-  state.description !== state.baseDescription;
+  state.description !== state.baseDescription || state.familia !== state.baseFamilia ||
+  state.orden !== state.baseOrden;
 
 // ------------------------------------------------------------------ api
 async function api(path, options = {}) {
@@ -503,16 +505,17 @@ function resetSection(section) {
 function syncControls() {
   for (const [key, c] of controls) c.update(getAt(state.values, key.split(".")));
   $("#descInput").value = state.description;
+  familyCombo.setValue(state.familia); $("#ordenInput").value = state.orden;
   state.refreshMix?.(); refreshChrome();
 }
 
 // ------------------------------------------------------------------ chrome (badges, buttons)
-let filterCombo = null;
+let filterCombo = null, familyCombo = null;
 function refreshChrome() {
   for (const s of sectionEls.values()) s.refresh();
   const dirty = isDirty();
   $("#dirtyBadge").hidden = !dirty;
-  $("#btnRevert").disabled = !dirty || !state.persisted && JSON.stringify(state.values) === JSON.stringify(state.base) && state.description === state.baseDescription;
+  $("#btnRevert").disabled = !dirty || !state.persisted && JSON.stringify(state.values) === JSON.stringify(state.base) && !isDirty();
   $("#btnFork").disabled = false;
   $("#yamlFile").textContent = `${state.name || "sin-titulo"}.yaml`;
   const items = state.filters.map((f) => ({ value: f.name, label: f.name, sub: f.description }));
@@ -674,7 +677,7 @@ async function refreshYaml() {
   if ($("#yamlPanel").dataset.open !== "true") return;
   const seq = ++yamlState.seq;
   try {
-    const res = await post("/api/yaml", { name: state.name || "sin-titulo", description: state.description, values: state.values });
+    const res = await post("/api/yaml", { name: state.name || "sin-titulo", description: state.description, familia: state.familia, orden: state.orden, values: state.values });
     const text = await res.text(); if (seq !== yamlState.seq) return;
     yamlState.text = text; $("#yamlBody").innerHTML = highlightYaml(text);
   } catch (err) { if (seq === yamlState.seq) $("#yamlBody").textContent = `# ${err.message}`; }
@@ -699,17 +702,18 @@ async function discardOk() {
   if (!isDirty() || (!state.persisted && !state.name)) return true;
   return !!(await confirmDialog({ title: "Hay cambios sin guardar", text: "Si continúas se descartan los cambios de este filtro.", ok: "Descartar" }));
 }
-function load(name, values, description, persisted) {
+function load(name, values, description, persisted, familia = "", orden = 50) {
   state.name = name; state.persisted = persisted;
   state.values = clone(values); state.base = clone(values);
   state.description = description; state.baseDescription = description;
+  state.familia = state.baseFamilia = familia; state.orden = state.baseOrden = orden;
   syncControls(); scheduleRender();
 }
 async function selectFilter(name) {
   const f = state.filters.find((x) => x.name === name);
   if (!f || name === state.name) { filterCombo.setValue(state.name); return; }
   if (!(await discardOk())) { filterCombo.setValue(state.name); return; }
-  load(f.name, f.values, f.description, true);
+  load(f.name, f.values, f.description, true, f.familia, f.orden);
 }
 async function newFilter() {
   if (!(await discardOk())) return;
@@ -722,11 +726,12 @@ async function forkFilter() {
     help: `Crea una copia de <b>${base}</b> con otro nombre. Se guarda al pulsar Guardar.` });
   if (!name) return;
   state.name = name; state.persisted = false; state.base = clone(state.values); state.baseDescription = state.description;
+  state.baseFamilia = state.familia; state.baseOrden = state.orden;
   refreshChrome(); toast(`Copia «${name}» lista: ajústala y guarda`);
 }
 async function saveFilter(name, overwrite) {
   try {
-    await post("/api/save", { name, description: state.description, values: state.values, overwrite });
+    await post("/api/save", { name, description: state.description, familia: state.familia, orden: state.orden, values: state.values, overwrite });
   } catch (err) {
     if (err.status === 409 && err.body.exists) {
       const ok = await confirmDialog({ title: `Sobrescribir «${name}»`, text: `filtros/${name}.yaml ya existe. Se reemplaza con los valores actuales.`, ok: "Sobrescribir" });
@@ -736,6 +741,7 @@ async function saveFilter(name, overwrite) {
   }
   await reloadFilters();
   state.name = name; state.persisted = true; state.base = clone(state.values); state.baseDescription = state.description;
+  state.baseFamilia = state.familia; state.baseOrden = state.orden;
   refreshChrome(); toast(`Guardado en filtros/${name}.yaml`);
   return true;
 }
@@ -755,6 +761,7 @@ async function saveAs() {
 async function revert() {
   if (!isDirty()) return;
   state.values = clone(state.base); state.description = state.baseDescription;
+  state.familia = state.baseFamilia; state.orden = state.baseOrden;
   syncControls(); scheduleRender(); toast("Se deshicieron los cambios");
 }
 async function reloadFilters() {
@@ -773,6 +780,9 @@ function setupChrome() {
   $("#btnSave").addEventListener("click", save);
   $("#btnSaveAs").addEventListener("click", saveAs);
   $("#btnRevert").addEventListener("click", revert);
+  familyCombo = createCombo({ items: [], value: "", label: "Familia", placeholder: "Sin familia", onChange: (v) => { state.familia = v; refreshChrome(); } });
+  $("#familyCombo").append(familyCombo.root);
+  $("#ordenInput").addEventListener("input", (e) => { state.orden = Math.min(99, Math.max(0, Math.round(Number(e.target.value) || 0))); refreshChrome(); });
   $("#descInput").addEventListener("input", (e) => { state.description = e.target.value; refreshChrome(); });
   $("#expandAll").addEventListener("click", () => sectionEls.forEach((s) => s.toggle(true)));
   $("#collapseAll").addEventListener("click", () => sectionEls.forEach((s) => s.toggle(false)));
@@ -791,12 +801,13 @@ async function boot() {
     const [schema, filters, current] = await Promise.all([
       api("/api/schema").then((r) => r.json()), api("/api/filters").then((r) => r.json()), api("/api/state").then((r) => r.json())]);
     state.schema = schema.schema; state.luts = schema.luts; state.filters = filters.filters; state.errors = filters.errors;
+    familyCombo.setItems([{ value: "", label: "Sin familia", sub: "Va antes de blanco y negro" },
+      ...schema.schema.meta.find((m) => m.key === "familia").options.map((o) => ({ value: o, label: o }))]);
     state.defaults = neutralValues();
     state.values = neutralValues(); state.base = neutralValues();
     buildAccordion();
-    sectionEls.get("basico")?.toggle(true);
-    const first = state.filters.find((f) => f.name === "invierno") || state.filters[0];
-    if (first) load(first.name, first.values, first.description, true); else load(null, neutralValues(), "", false);
+    const first = state.filters.find((f) => f.name === "normal") || state.filters[0];
+    if (first) load(first.name, first.values, first.description, true, first.familia, first.orden); else load(null, neutralValues(), "", false);
     for (const msg of Object.values(filters.errors)) toast(msg, "error");
     if (current.source) await applySource(current.source);
     else setStatus("", "Sin imagen: arrastra una o elígela");

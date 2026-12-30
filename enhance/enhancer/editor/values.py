@@ -31,7 +31,8 @@ def _denormalize(cls: type, data: Any) -> Any:
     return out
 
 
-def to_grade(name: str, description: str, values: dict[str, Any]) -> Grade:
+def to_grade(name: str, description: str, values: dict[str, Any], familia: Any = "",
+             orden: Any = 50) -> Grade:
     """Validate `values` with the same loader as the CLI and return the `Grade`."""
     if not isinstance(values, dict):
         raise ValuesError("los valores del filtro deben ser un bloque con secciones.")
@@ -39,7 +40,8 @@ def to_grade(name: str, description: str, values: dict[str, Any]) -> Grade:
     extra = sorted(set(values) - set(SECTIONS))
     if extra:
         raise ValuesError(f"sección desconocida: {', '.join(extra)}.")
-    document = {"nombre": name, "descripcion": description, **data}
+    document = {"nombre": name, "descripcion": description, "familia": familia, "orden": orden,
+                **data}
     with tempfile.TemporaryDirectory(prefix="enhance-editor-") as tmp:
         (Path(tmp) / f"{name}.yaml").write_text(json.dumps(document), encoding="utf-8")
         loaded = load_filters(Path(tmp), (FILTERS_DIR, *DEFAULT_LUT_DIRS))

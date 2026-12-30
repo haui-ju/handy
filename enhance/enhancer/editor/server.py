@@ -100,6 +100,7 @@ class EditorApp:
     def filters(self) -> dict[str, Any]:
         loaded = load_filters(self.filters_dir, DEFAULT_LUT_DIRS)
         return {"filters": [{"name": name, "description": grade.description,
+                             "familia": grade.familia, "orden": grade.orden,
                              "values": to_values(grade)} for name, grade in loaded.filters.items()],
                 "errors": loaded.errors}
 
@@ -131,15 +132,19 @@ class EditorApp:
         grade = values.to_grade("editor", "", payload.get("values") or {})
         return self.workspace.render(grade, self.slot.begin())
 
+    @staticmethod
+    def _grade(name: str, payload: dict[str, Any]) -> Any:
+        return values.to_grade(name, str(payload.get("description") or ""),
+                               payload.get("values") or {}, payload.get("familia") or "",
+                               payload.get("orden", 50))
+
     def yaml(self, payload: dict[str, Any]) -> str:
         name = payload.get("name") or "sin-titulo"
-        return dump(values.to_grade(name, str(payload.get("description") or ""),
-                                    payload.get("values") or {}))
+        return dump(self._grade(name, payload))
 
     def save(self, payload: dict[str, Any]) -> dict[str, Any]:
         name = check_name(payload.get("name"))
-        grade = values.to_grade(name, str(payload.get("description") or ""),
-                                payload.get("values") or {})
+        grade = self._grade(name, payload)
         target = self.filters_dir / f"{name}.yaml"
         if target.exists() and not payload.get("overwrite"):
             raise ApiError(HTTPStatus.CONFLICT, f"Ya existe el filtro '{name}'.", exists=True)

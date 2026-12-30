@@ -7,6 +7,8 @@
 # ==========================================================================
 nombre: invierno                       # debe coincidir con el nombre del archivo
 descripcion: "Brillante, sombras abiertas, frío y con morados realzados."
+familia: "fria"                        # original | natural | luminosa | fria | neutra | intensa | calida | cine | suave | estilizada | bn · agrupa filtros parecidos para compararlos (vacío = sin familia, va antes de bn)
+orden: 10                              # 0..99  posición dentro de la familia, de más suave (0) a más fuerte (99)
 
 # 1. CORRECCION: arreglos técnicos antes de dar estilo (se miden una vez por archivo)
 correccion:

@@ -21,6 +21,9 @@ from enhancer import tools
 FILTERS_DIR = Path(__file__).resolve().parent.parent.parent / "filtros"
 DEFAULT_LUT_DIRS = (tools.VENDOR / "luts",)
 NORMAL = "normal"
+# Tonal families in display order; a filter without family goes right before "bn".
+FAMILIES = ("original", "natural", "luminosa", "fria", "neutra", "intensa", "calida", "cine",
+            "suave", "estilizada", "bn")
 
 Points = tuple[tuple[float, float], ...]
 
@@ -37,9 +40,10 @@ def _flag(label: str, help: str) -> Any:
 
 
 def _choice(default: str, options: tuple[str, ...], label: str, help: str,
-            allow_false: bool = False) -> Any:
+            allow_false: bool = False, allow_empty: bool = False) -> Any:
     return field(default=default, metadata={"kind": "choice", "options": options,
-                                            "allow_false": allow_false, "label": label,
+                                            "allow_false": allow_false,
+                                            "allow_empty": allow_empty, "label": label,
                                             "help": help})
 
 
@@ -192,6 +196,13 @@ class Effects:
 class Grade:
     name: str
     description: str = ""
+    # Organization only (order of the lists): they never change the image nor the fingerprint.
+    familia: str = _choice(
+        "", FAMILIES, "Familia",
+        "agrupa filtros parecidos para compararlos (vacío = sin familia, va antes de bn)",
+        allow_empty=True)
+    orden: float = _num(50, 0, 99, "Orden",
+                        "posición dentro de la familia, de más suave (0) a más fuerte (99)")
     correccion: Correction = _node(Correction)
     basico: Basic = _node(Basic)
     curva: Curve = _node(Curve)
@@ -230,7 +241,7 @@ SECTIONS: dict[str, tuple[str, str, tuple[str, ...]]] = {
 
 @dataclass(frozen=True)
 class FilterSet:
-    filters: dict[str, Grade]     # ordered: normal first, then alphabetical
+    filters: dict[str, Grade]     # ordered by family, see `sort_key`
     errors: dict[str, str]        # file name -> Spanish message
 
 
@@ -279,6 +290,8 @@ def _check_value(meta: Any, value: Any, path: str) -> tuple[Any, str | None]:
     if kind == "text":
         return (value, None) if isinstance(value, str) else (None, f"'{path}' debe ser texto")
     if kind == "choice":
+        if value in (None, "") and meta.get("allow_empty"):
+            return "", None
         if value is False and meta["allow_false"]:
             return "no", None
         if value in meta["options"]:
@@ -382,13 +395,20 @@ def load_filters(directory: Path, lut_dirs: Sequence[Path] = ()) -> FilterSet:
             errors[file.name] = f"{file.name}: {exc}"
         except OSError as exc:
             errors[file.name] = f"{file.name}: no se pudo leer ({exc.strerror or exc})"
-    ordered = dict(sorted(grades.items(), key=lambda item: (item[0] != NORMAL, item[0])))
+    ordered = dict(sorted(grades.items(), key=lambda item: sort_key(item[1])))
     return FilterSet(ordered, errors)
+
+
+def sort_key(grade: Grade) -> tuple[bool, float, float, str]:
+    """normal first; then family order (no family just before bn), `orden`, then name."""
+    rank = FAMILIES.index(grade.familia) if grade.familia in FAMILIES else len(FAMILIES) - 1.5
+    return (grade.name != NORMAL, rank, grade.orden, grade.name)
 
 
 def _normalized(grade: Grade) -> dict[str, Any]:
     data = dataclasses.asdict(grade)
-    del data["description"]
+    for key in ("description", "familia", "orden"):  # organization only, not the image
+        del data[key]
     return data
 
 
@@ -458,4 +478,6 @@ def schema_description() -> dict[str, Any]:
         title, intro, notes = SECTIONS[spec.name]
         sections.append({"key": spec.name, "title": title, "intro": intro, "notes": list(notes),
                          "fields": _describe_fields(spec.metadata["cls"])})
-    return {"sections": sections}
+    meta = [_describe_field(spec) for spec in dataclasses.fields(Grade)
+            if spec.name in ("familia", "orden")]
+    return {"sections": sections, "meta": meta}

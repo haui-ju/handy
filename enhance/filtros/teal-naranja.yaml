@@ -7,6 +7,8 @@
 # ==========================================================================
 nombre: teal-naranja                   # debe coincidir con el nombre del archivo
 descripcion: "Cine de verdad: sombras teal, luces naranjas y contraste de película (LUT CreativePack). Necesita ./install.sh --luts."
+familia: "cine"                        # original | natural | luminosa | fria | neutra | intensa | calida | cine | suave | estilizada | bn · agrupa filtros parecidos para compararlos (vacío = sin familia, va antes de bn)
+orden: 20                              # 0..99  posición dentro de la familia, de más suave (0) a más fuerte (99)
 
 # 1. CORRECCION: arreglos técnicos antes de dar estilo (se miden una vez por archivo)
 correccion:

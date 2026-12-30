@@ -7,6 +7,8 @@
 # ==========================================================================
 nombre: retro-70                       # debe coincidir con el nombre del archivo
 descripcion: "Foto de los 70: Kodachrome desvaído, ámbar, negros suaves y grano marcado (LUT). Necesita ./install.sh --luts."
+familia: "calida"                      # original | natural | luminosa | fria | neutra | intensa | calida | cine | suave | estilizada | bn · agrupa filtros parecidos para compararlos (vacío = sin familia, va antes de bn)
+orden: 30                              # 0..99  posición dentro de la familia, de más suave (0) a más fuerte (99)
 
 # 1. CORRECCION: arreglos técnicos antes de dar estilo (se miden una vez por archivo)
 correccion:
