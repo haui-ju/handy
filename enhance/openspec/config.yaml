@@ -1,0 +1,37 @@
+schema: spec-driven
+
+context: |
+  Language: es
+  All artifacts must be written in es.
+  Keep OpenSpec structural headings and SHALL/MUST keywords in English.
+
+  Proyecto: `enhance`, un mejorador de calidad de video (y foto) que corre 100% local
+  en un laptop Arch Linux con GPU Intel integrada (Arrow Lake-U, sin NVIDIA/CUDA),
+  14 núcleos y 22 GB de RAM. Vive en la carpeta `enhance/` del repo `handy`, junto a
+  `media/` (repair.py, optimize.py), cuyas convenciones de uso imita:
+  `python3 enhance.py <input> <output> [opciones]`, Ctrl+C guarda el avance y repetir
+  el comando continúa.
+
+  La arquitectura, los contratos entre módulos y qué change es dueño de cada módulo
+  están en `docs/arquitectura.md`. Es la fuente de verdad: los artefactos la
+  referencian en lugar de repetirla, y ningún change redefine un contrato de otro.
+
+rules:
+  proposal:
+    - Indicar explícitamente qué queda fuera de alcance.
+    - Indicar de qué otros changes depende y cuáles puede correr en paralelo.
+  design:
+    - Respetar los contratos de docs/arquitectura.md; si hace falta cambiar uno, decirlo como decisión explícita.
+    - Nombrar los módulos de los que este change es dueño; no tocar módulos de otros changes.
+  tasks:
+    - Cada tarea indica cómo se verifica (pytest, un comando o un comportamiento observable).
+    - Tareas pequeñas, que un agente pueda cerrar sin pedir más contexto.
+
+operations:
+  apply:
+    guidance:
+      - "Código: Python 3.11+, solo biblioteca estándar más rich. Type hints en todo, dataclasses inmutables, funciones cortas, sin estado global."
+      - "Identificadores y docstrings en inglés; todo texto que ve el usuario (mensajes, README, ayuda del CLI) en español."
+      - "Todo proceso externo (ffmpeg, ffprobe, realesrgan, rife) se lanza a través de enhancer/tools.py, nunca con subprocess directo."
+      - "Los tests usan pytest y videos sintéticos generados con ffmpeg (testsrc/sine); los tests que necesitan GPU o binarios de vendor se saltan con pytest.mark.skipif si no están."
+      - "Verificar con `ruff check .` (si está instalado) y `python -m pytest -q` desde enhance/ antes de marcar una tarea."

@@ -1,0 +1,74 @@
+# Spec Delta
+
+## Purpose
+
+Define la interfaz de línea de comandos de `enhance`: argumentos, valores por defecto, validación y el subcomando de diagnóstico, con mensajes en español.
+
+## ADDED Requirements
+
+### Requirement: Invocación y opciones con valores por defecto
+El sistema SHALL aceptar `python3 enhance.py <input> <output> [opciones]` con las opciones y valores por defecto definidos en `docs/arquitectura.md` (`--mode`, `--preset`, `--stabilize`, `--scale`, `--model`, `--fps`, `--crf`, `--dry-run`).
+
+#### Scenario: Solo rutas obligatorias
+- **WHEN** el usuario ejecuta `enhance.py in out` sin opciones
+- **THEN** se usa modo `clean`, preset `medium`, sin estabilizar, scale 2, modelo `fast`, sin cambio de fps, crf 18 y sin dry-run
+
+#### Scenario: Valor fuera de rango
+- **WHEN** el usuario pasa `--crf 60` o `--scale 5` o `--fps 0`
+- **THEN** el programa termina con código distinto de cero y un mensaje en español que indica el valor aceptado
+
+#### Scenario: Ayuda
+- **WHEN** el usuario ejecuta `enhance.py --help`
+- **THEN** la ayuda se muestra en español y describe cada opción
+
+### Requirement: Validación de rutas
+El sistema SHALL rechazar rutas inválidas antes de procesar nada.
+
+#### Scenario: Entrada inexistente
+- **WHEN** `<input>` no existe
+- **THEN** el programa termina con error en español y no crea nada en `<output>`
+
+#### Scenario: Salida dentro de la entrada
+- **WHEN** `<output>` está dentro de `<input>` (o es la misma carpeta)
+- **THEN** el programa termina con error en español explicando que la salida no puede estar dentro de la entrada
+
+#### Scenario: Salida es un archivo
+- **WHEN** `<output>` existe y no es una carpeta
+- **THEN** el programa termina con error en español
+
+### Requirement: Opciones que no aplican al modo
+El sistema SHALL avisar, sin fallar, cuando se pasan opciones de un modo que no está activo.
+
+#### Scenario: Scale sin modo ai
+- **WHEN** el usuario pasa `--scale 4` o `--model quality` con `--mode clean`
+- **THEN** se muestra una advertencia en español de que se ignoran y el procesamiento continúa
+
+#### Scenario: Preset con modo ai
+- **WHEN** el usuario pasa `--preset strong` o `--stabilize` con `--mode ai`
+- **THEN** se muestra una advertencia en español de que se ignoran y el procesamiento continúa
+
+### Requirement: Subcomando doctor
+El sistema SHALL ofrecer `python3 enhance.py doctor` y delegarlo al diagnóstico de otro módulo.
+
+#### Scenario: Diagnóstico disponible
+- **WHEN** el usuario ejecuta `enhance.py doctor` y el módulo de diagnóstico existe
+- **THEN** se ejecuta ese diagnóstico y su código de salida es el del programa
+
+#### Scenario: Diagnóstico no disponible
+- **WHEN** el usuario ejecuta `enhance.py doctor` y el módulo de diagnóstico no existe
+- **THEN** se muestra un mensaje en español que indica que el diagnóstico aún no está instalado y el código de salida es distinto de cero
+
+### Requirement: Códigos de salida
+El sistema SHALL distinguir el resultado de una corrida por su código de salida.
+
+#### Scenario: Todo bien
+- **WHEN** todos los archivos se procesan o se saltan sin fallos
+- **THEN** el código de salida es 0
+
+#### Scenario: Hubo fallos
+- **WHEN** al menos un archivo falla pero el lote termina
+- **THEN** el código de salida es distinto de cero y el resumen final menciona `failed.md`
+
+#### Scenario: Interrumpido
+- **WHEN** el usuario cancela con Ctrl+C
+- **THEN** el código de salida es 130 y el mensaje final dice que el avance quedó guardado
