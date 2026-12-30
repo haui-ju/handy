@@ -16,6 +16,7 @@ from rich.table import Table
 from rich.text import Text
 
 from enhancer.frames import STEP_CONCAT
+from enhancer.runlog import format_bytes
 from enhancer.stages.base import Progress
 
 if TYPE_CHECKING:
@@ -33,13 +34,40 @@ LABELS = {"done": "listo", "skipped": "saltado", "failed": "falló", "cancelled"
 
 
 @dataclass(frozen=True)
+class FileReport:
+    """Everything the final summary says about one file."""
+
+    name: str
+    status: str                                   # "done", "skipped", "failed", "cancelled"
+    detail: str = ""
+    mode: str = ""                                # "ai · realesr-animevideov3 x2"
+    device: str = ""
+    filter: str = ""
+    before: str = ""                              # "480x864"
+    after: str = ""
+    size_before: int | None = None                # bytes
+    size_after: int | None = None
+    bitrate_before: float | None = None           # bits per second
+    bitrate_after: float | None = None
+    seconds: float = 0.0
+    steps: dict[str, float] = field(default_factory=dict)    # kind of step -> seconds
+    estimated: float = 0.0
+    reused: str = ""                              # "1–2" chunks kept from an earlier run
+    result_path: Path | None = None
+    log_path: Path | None = None
+
+
+@dataclass(frozen=True)
 class Summary:
     done: int
     skipped: int
     failed: int
     cancelled: bool
-    elapsed: float
+    elapsed: float                    # whole run, previews included, choosing time excluded
     log_path: Path | None
+    files: tuple[FileReport, ...] = ()
+    preview_seconds: float = 0.0      # generating the filter previews (inside `elapsed`)
+    choose_seconds: float = 0.0       # time the user spent choosing (not in `elapsed`)
 
 
 @dataclass(frozen=True)
@@ -125,12 +153,92 @@ def remaining_text(seconds: float | None) -> str:
     return CALCULATING if seconds is None else clock(seconds)
 
 
+def precise(seconds: float) -> str:
+    """Exact duration for the final summary: 45 s, 2m08s, 1h05m12s."""
+    whole = max(0, round(seconds))
+    hours, rest = divmod(whole, 3600)
+    minutes, secs = divmod(rest, 60)
+    if hours:
+        return f"{hours}h{minutes:02d}m{secs:02d}s"
+    return f"{minutes}m{secs:02d}s" if minutes else f"{secs} s"
+
+
+def _size(value: int | None) -> str:
+    return "?" if value is None else format_bytes(value)
+
+
+def _mbps(bits: float | None) -> str:
+    return "?" if bits is None else f"{bits / 1e6:.2f}"
+
+
+def file_lines(report: FileReport) -> list[tuple[str, str]]:
+    """(label, value) rows of one file in the final summary."""
+    rows = [("", f"{ICONS.get(report.status, ('•', SOFT))[0]} {report.name}"
+                 + (f" ({report.detail})" if report.detail else ""))]
+    if report.status != "done":
+        return rows
+    mode = f"{report.mode} · {report.device}" if report.device else report.mode
+    rows += [("Modo", mode or "-"), ("Filtro", report.filter or "ninguno"),
+             ("Resolución", f"{report.before} → {report.after}"),
+             ("Tamaño", f"{_size(report.size_before)} → {_size(report.size_after)}"
+                        f" · bitrate {_mbps(report.bitrate_before)} → "
+                        f"{_mbps(report.bitrate_after)} Mb/s")]
+    time_text = precise(report.seconds)
+    if report.estimated > 0:
+        time_text += (f" (estimado {precise(report.estimated)} · real/estimado "
+                      f"{report.seconds / report.estimated:.2f})")
+    rows.append(("Tiempo", time_text))
+    whole = sum(report.steps.values()) or 1.0
+    for kind, seconds in sorted(report.steps.items(), key=lambda item: -item[1]):
+        rows.append(("", f"  {kind:<10} {precise(seconds):>8}  {seconds / whole * 100:3.0f} %"))
+    if report.reused:
+        rows.append(("Tramos", f"{report.reused} reutilizados de una corrida anterior"))
+    if report.result_path:
+        rows.append(("Resultado", str(report.result_path)))
+    if report.log_path:
+        rows.append(("Registro", str(report.log_path)))
+    return rows
+
+
+def table_lines(files: tuple[FileReport, ...]) -> list[str]:
+    """Compact table for several files: state, file, resolution and time."""
+    width = min(40, max(len(f.name) for f in files))
+    lines = [f"{'estado':<8} {'archivo':<{width}}  {'resolución':<22} tiempo"]
+    for report in files:
+        name = report.name if len(report.name) <= width else "…" + report.name[-(width - 1):]
+        resolution = (f"{report.before} → {report.after}" if report.status == "done"
+                      else report.before)
+        seconds = precise(report.seconds) if report.status == "done" else "-"
+        lines.append(f"{LABELS.get(report.status, report.status):<8} {name:<{width}}  "
+                     f"{resolution:<22} {seconds}")
+    return lines
+
+
+def report_rows(summary: Summary) -> list[tuple[str, str]]:
+    """The detailed part of the final summary (one file: its block; several: table + totals)."""
+    files = tuple(f for f in summary.files if f.status != "skipped" or len(summary.files) > 1)
+    if len(files) == 1:
+        return file_lines(files[0])
+    rows: list[tuple[str, str]] = [("", line) for line in table_lines(files)] if files else []
+    shown = [f for f in files if f.status == "done"]
+    if shown:
+        before = sum(f.size_before or 0 for f in shown)
+        after = sum(f.size_after or 0 for f in shown)
+        rows.append(("Tamaño", f"{format_bytes(before)} → {format_bytes(after)}"))
+        rows.append(("Tiempo", f"{precise(sum(f.seconds for f in shown))} procesando"))
+    return rows
+
+
 def summary_lines(summary: Summary) -> list[tuple[str, str, str]]:
     """(icon, label, value) rows shared by both screens."""
     title = "Detenido: avance guardado" if summary.cancelled else "Terminado"
     rows = [("", title, ""), ("✔", "hechos", str(summary.done)),
             ("↷", "saltados", str(summary.skipped)), ("✘", "fallidos", str(summary.failed)),
-            ("⏱", "tiempo total", clock(summary.elapsed))]
+            ("⏱", "tiempo total", precise(summary.elapsed))]
+    if summary.preview_seconds:
+        rows.append(("", "  vistas previas", precise(summary.preview_seconds)))
+    if summary.choose_seconds:
+        rows.append(("", "elección del filtro (aparte)", precise(summary.choose_seconds)))
     if summary.log_path:
         rows.append(("", "registro", str(summary.log_path)))
     if summary.failed:
@@ -182,6 +290,8 @@ class PlainLog:
     def close(self, summary: Summary) -> None:
         for _icon, label, value in summary_lines(summary):
             self._say(f"{label}: {value}" if value else label)
+        for label, value in report_rows(summary):
+            self._say(f"{label}: {value}" if label else value)
 
 
 @dataclass
@@ -297,6 +407,14 @@ class LiveScreen:
         self.console.print()
         for icon, label, value in summary_lines(summary):
             self.console.print(Text(f"  {icon} {label}  {value}".rstrip(), style=f"bold {ACCENT}"))
+        rows = report_rows(summary)
+        if rows:
+            self.console.print()
+        for label, value in rows:
+            line = Text("  ")
+            line.append(f"{label:<11}" if label else "", style=f"bold {SOFT}")
+            line.append(value)
+            self.console.print(line, highlight=False, soft_wrap=True)
         self.console.print()
 
     def _ensure_started(self) -> None:

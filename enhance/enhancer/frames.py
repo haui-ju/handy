@@ -146,6 +146,7 @@ def process_by_chunks(src: Path, dst: Path, info: MediaInfo, ctx: StageContext,
     chunks = plan_chunks(info)
     parts = [_part_path(ctx.workdir, c) for c in chunks]
     graphs = share_graphs(ctx)
+    _report_reused(chunks, parts, ctx)
     for chunk, part in zip(chunks, parts, strict=True):
         if _is_done(part):
             continue
@@ -154,6 +155,28 @@ def process_by_chunks(src: Path, dst: Path, info: MediaInfo, ctx: StageContext,
     _check_cancel(ctx)
     ctx.report(Progress(STEP_CONCAT, 1.0))
     concat(parts, src, info, dst, ctx)
+
+
+def chunk_ranges(numbers: Sequence[int]) -> str:
+    """Compact chunk list: (1, 2, 3, 5) -> "1–3, 5"."""
+    groups: list[list[int]] = []
+    for number in sorted(numbers):
+        if groups and number == groups[-1][-1] + 1:
+            groups[-1].append(number)
+        else:
+            groups.append([number])
+    return ", ".join(str(g[0]) if len(g) == 1 else f"{g[0]}–{g[-1]}" for g in groups)
+
+
+def _report_reused(chunks: Sequence[Chunk], parts: Sequence[Path], ctx: StageContext) -> None:
+    """Tell the screen and the log which chunks come from an earlier run."""
+    reused = tuple(c.index + 1 for c, part in zip(chunks, parts, strict=True) if _is_done(part))
+    if not reused:
+        return
+    word = "tramo" if len(reused) == 1 else "tramos"
+    ending = "reutilizado" if len(reused) == 1 else "reutilizados"
+    ctx.report(Progress(STEP_EXTRACT, None, note=f"{word} {chunk_ranges(reused)} {ending} "
+                        "de una corrida anterior", reused=reused))
 
 
 def _run_chunk(src: Path, chunk: Chunk, part: Path, total: int, ctx: StageContext,

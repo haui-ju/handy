@@ -147,7 +147,37 @@ Con `--log` cada resultado trae al lado un `<nombre>.log` de texto: encabezado (
 versiones, GPU y datos del original), la línea de tiempo de pasos y comandos (con duración y
 código de salida; si uno falla, la cola de su stderr) y un resumen final. Si cortas con Ctrl+C
 y repites el comando, el log agrega una sección `── reanudación ──` en vez de borrarse. Agregar
-`--log` a una corrida ya terminada no reprocesa nada.
+`--log` a una corrida ya terminada no reprocesa nada. El encabezado muestra solo las opciones que
+aplican al modo, el filtro con su huella, y la sección de reanudación anota los tramos que se
+reutilizaron (`tramos 1–2 reutilizados`); si cambias opciones, el avance anterior se descarta y el
+log lo dice.
+
+### Resumen final
+
+Al terminar, la terminal muestra por archivo el modo, el filtro, la resolución y el tamaño antes
+y después, el tiempo con su reparto por paso (contra el estimado) y dónde quedaron el video y su
+`.log`. Con varias entradas muestra una tabla y los totales. Con `--filtro` sin nombre, el total
+incluye generar las vistas previas y el tiempo que tardaste en elegir sale aparte.
+
+```
+  Terminado
+  ✔ hechos  1
+  ⏱ tiempo total  12m30s
+     vistas previas  30 s
+   elección del filtro (aparte)  1m35s
+
+  ✔ video.mp4
+  Modo       ai · realesr-animevideov3 x2 · GPU (Vulkan)
+  Filtro     pelicula-fria
+  Resolución 576x1024 → 1152x2048
+  Tamaño     8.6 MB → 39.1 MB · bitrate 1.70 → 7.90 Mb/s
+  Tiempo     12m00s (estimado 13m20s · real/estimado 0.90)
+    IA           10m00s   810 %
+    codificar     1m30s   12 %
+  Tramos     1–2 reutilizados de una corrida anterior
+  Resultado  /d/enhanced/video.mp4
+  Registro   /d/enhanced/video.log
+```
 
 ```bash
 uv run enhance.py video.mp4 salida --mode ai --log

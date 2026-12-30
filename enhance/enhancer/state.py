@@ -20,6 +20,7 @@ class Journal:
         self.path = self.dir / "journal.json"
         self.fingerprint = fingerprint
         self.warning: str | None = None
+        self.invalidated = False      # True when earlier work was dropped (options changed)
         self._files: dict[str, dict[str, str]] = {}
         self._load()
 
@@ -73,6 +74,7 @@ class Journal:
         if stored == self.fingerprint:
             self._files = files
         else:
+            self.invalidated = (self.dir / "work").is_dir()
             shutil.rmtree(self.dir / "work", ignore_errors=True)
             self._save()
 

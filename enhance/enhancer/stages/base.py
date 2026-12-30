@@ -29,6 +29,7 @@ class Progress:
     total: float | None = None
     unit: str = "cuadros"                           # "cuadros" or "s" (video seconds, clean)
     note: str | None = None                         # one-off notices ("factor reducido a x2")
+    reused: tuple[int, ...] = ()                    # chunks (from 1) kept from an earlier run
 
 
 Report = Callable[[Progress], None]

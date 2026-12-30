@@ -13,7 +13,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import TextIO
 
-from enhancer import doctor, tools
+from enhancer import doctor, grading, tools
 from enhancer.options import Options
 from enhancer.probe import MediaInfo
 from enhancer.stages import interpolate, upscale
@@ -95,6 +95,40 @@ def facts_text(facts: MediaFacts | None) -> str:
             f"{format_bitrate(facts.bitrate)}")
 
 
+class StepTimer:
+    """Seconds per kind of step, measured from progress events (works without `--log`)."""
+
+    def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
+        self._clock = clock
+        self._key: tuple | None = None
+        self._kind = OTHER
+        self._since = 0.0
+        self.kinds: dict[str, float] = {}
+
+    def progress(self, event: Progress) -> None:
+        if event.note:
+            return
+        key = (event.chunk, event.step)
+        if key == self._key:
+            return
+        self._close()
+        self._key, self._kind, self._since = key, step_kind(event.step), self._clock()
+
+    def _close(self) -> None:
+        if self._key is not None:
+            self.kinds[self._kind] = self.kinds.get(self._kind, 0.0) + self._clock() - self._since
+            self._key = None
+
+    def result(self, total: float) -> dict[str, float]:
+        """Seconds per kind; whatever the steps do not cover is reported as `otros`."""
+        self._close()
+        kinds = dict(self.kinds)
+        rest = total - sum(kinds.values())
+        if rest > 0.05 * max(total, 1.0) or not kinds:
+            kinds[OTHER] = kinds.get(OTHER, 0.0) + max(0.0, rest)
+        return kinds
+
+
 class RunLog:
     """Append-only text log of one file's processing."""
 
@@ -117,7 +151,10 @@ class RunLog:
         self._started = self._clock()
         if append:
             self._line("")
-            self._line(f"{RESUME_MARK} {self._wall():%Y-%m-%d %H:%M:%S}")
+        if resumed:
+            # Always marked: the earlier run may not have had a log (no `--log`, or deleted).
+            note = "" if append else " (la corrida anterior no dejó registro)"
+            self._line(f"{RESUME_MARK} {self._wall():%Y-%m-%d %H:%M:%S}{note}")
         for line in header:
             self._line(line)
         self._line("")
@@ -278,9 +315,20 @@ def _git_commit() -> str:
 
 
 def options_lines(options: Options) -> list[str]:
-    shown = {name: getattr(options, name) for name in
-             ("mode", "preset", "stabilize", "scale", "model", "fps", "crf")}
-    return ["opciones: " + " ".join(f"{k}={v}" for k, v in shown.items())]
+    """Effective options: only those that apply to the mode, plus the filter and its hash."""
+    names = (["mode", "scale", "model"] if options.mode == "ai"
+             else ["mode", "preset", "stabilize"])
+    shown = {name: getattr(options, name) for name in names}
+    if options.fps is not None:
+        shown["fps"] = options.fps
+    shown["crf"] = options.crf
+    lines = ["opciones: " + " ".join(f"{k}={v}" for k, v in shown.items())]
+    if options.filter_name is not None:
+        text = f"filtro: {options.filter_name}"
+        if options.has_filter and options.filter_grade is not None:
+            text += f" (huella {grading.fingerprint(options.filter_grade)})"
+        lines.append(text)
+    return lines
 
 
 def media_lines(info: MediaInfo, facts: MediaFacts) -> list[str]:
@@ -294,6 +342,7 @@ def media_lines(info: MediaInfo, facts: MediaFacts) -> list[str]:
 
 
 def header_lines(argv: Sequence[str], options: Options, info: MediaInfo, facts: MediaFacts,
-                 environment: Sequence[str], when: datetime) -> list[str]:
+                 environment: Sequence[str], when: datetime,
+                 notes: Sequence[str] = ()) -> list[str]:
     return [f"enhance log · {when:%Y-%m-%d %H:%M:%S}", f"comando: {' '.join(argv)}",
-            *options_lines(options), *environment, *media_lines(info, facts)]
+            *options_lines(options), *notes, *environment, *media_lines(info, facts)]

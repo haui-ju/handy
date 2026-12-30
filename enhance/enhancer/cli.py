@@ -6,6 +6,7 @@ import dataclasses
 import importlib
 import sys
 import threading
+import time
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -166,9 +167,14 @@ def _ask_filter(parsed: argparse.Namespace, filters: FilterSet, console: Console
     for message in filters.errors.values():
         console.print(f"[yellow]Aviso:[/yellow] filtro con error, no disponible: {message}")
     cancel = threading.Event()
+    started = time.monotonic()
     folder = preview.generate(parsed.input, parsed.output, filters.filters, console=console,
                               cancel=cancel)
-    return preview.choose(filters.filters, folder, console)
+    generated = time.monotonic()
+    name = preview.choose(filters.filters, folder, console)
+    parsed.preview_seconds = generated - started          # counted in the total time
+    parsed.choose_seconds = time.monotonic() - generated  # shown apart in the summary
+    return name
 
 
 def _warn_ignored(parsed: argparse.Namespace, console: Console) -> None:
@@ -196,7 +202,9 @@ def _check_paths(input_path: Path, output_path: Path) -> None:
 
 def _run(parsed: argparse.Namespace, options: Options, console: Console) -> int:
     try:
-        summary = run_batch(parsed.input, parsed.output, options, console=console)
+        summary = run_batch(parsed.input, parsed.output, options, console=console,
+                            preview_seconds=getattr(parsed, "preview_seconds", 0.0),
+                            choose_seconds=getattr(parsed, "choose_seconds", 0.0))
     except (tools.ToolMissing, NotImplementedError) as exc:
         console.print(f"[red]Error:[/red] {exc}")
         return EXIT_MISSING

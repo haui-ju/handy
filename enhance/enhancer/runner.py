@@ -24,7 +24,7 @@ from enhancer.stages import assign_filter, build_chain, clean, interpolate, upsc
 from enhancer.stages import filter as filter_stage
 from enhancer.stages.base import NullTrace, Progress, Report, Stage, StageContext, Trace
 from enhancer.state import Journal
-from enhancer.ui import UI, FileMeta, PlainLog, Summary
+from enhancer.ui import UI, FileMeta, FileReport, PlainLog, Summary
 
 LOG_NAME = "enhance.log"
 FAILED_NAME = "failed.md"
@@ -171,6 +171,8 @@ def run_batch(
     console: Console | None = None,
     cancel: threading.Event | None = None,
     argv: Sequence[str] | None = None,
+    preview_seconds: float = 0.0,
+    choose_seconds: float = 0.0,
 ) -> Summary:
     """Process everything under `input_path`. Raises ToolMissing/NotImplementedError early."""
     console = console or Console()
@@ -192,7 +194,8 @@ def run_batch(
                         else PlainLog(console))
     with _sigint_cancels(cancel, screen):
         return _Batch(items, options, journal, screen, cancel, output_root,
-                      list(sys.argv if argv is None else argv)).run()
+                      list(sys.argv if argv is None else argv),
+                      (preview_seconds, choose_seconds)).run()
 
 
 @contextmanager
@@ -219,8 +222,14 @@ class _Batch:
 
     def __init__(self, items: list[PlanItem], options: Options, journal: Journal,
                  screen: UI, cancel: threading.Event, output_root: Path,
-                 argv: list[str] | None = None) -> None:
+                 argv: list[str] | None = None,
+                 prep: tuple[float, float] = (0.0, 0.0)) -> None:
         self.argv = argv or []
+        self.prep = prep                      # (preview seconds, user choosing seconds)
+        self.reports: list[FileReport] = []
+        self.timer = runlog.StepTimer()
+        self.reused: tuple[int, ...] = ()
+        self.resumed = False
         self.environment: list[str] | None = None      # computed once, only with --log
         self.peak_disk = 0
         self._disk_key: tuple | None = None
@@ -249,8 +258,9 @@ class _Batch:
         finally:
             self._write_failed_md()
             summary = Summary(**self.counts, cancelled=cancelled,
-                              elapsed=time.monotonic() - self.started,
-                              log_path=self.enhanced / LOG_NAME)
+                              elapsed=time.monotonic() - self.started + self.prep[0],
+                              log_path=self.enhanced / LOG_NAME, files=tuple(self.reports),
+                              preview_seconds=self.prep[0], choose_seconds=self.prep[1])
             self.screen.close(summary)
         return summary
 
@@ -258,19 +268,25 @@ class _Batch:
         """Handle one file; return False if the run was cancelled."""
         rel = item.job.rel
         if not item.runs:
-            self._finish(item, "failed" if item.failed else "skipped", item.skip or "")
+            status = "failed" if item.failed else "skipped"
+            self._skip_report(item, status, item.skip or "")
+            self._finish(item, status, item.skip or "")
             return True
         if self.journal.status(rel) == "done" and item.job.dst.exists():
+            self._skip_report(item, "skipped", "ya estaba hecho")
             self._finish(item, "skipped", "ya estaba hecho", log=False)
             return True
+        self.timer, self.reused = runlog.StepTimer(), ()
         log = self._open_log(item)
-        self.screen.start_file(rel, describe(item, self.options))
+        meta = describe(item, self.options)
+        self.screen.start_file(rel, meta)
         started = time.monotonic()
         try:
             self._run_chain(item, log)
         except tools.Cancelled:
             self._discard_part(item.job.dst)
             self._close_log(item, log, "detenido", "Ctrl+C: el avance quedó guardado")
+            self._report(item, meta, "cancelled", "", started)
             self.screen.finish_file(rel, "cancelled", "")
             return False
         except Exception as exc:
@@ -278,17 +294,48 @@ class _Batch:
             self._close_log(item, log, "falló", _first_line(exc))
             if isinstance(exc, tools.ToolMissing):
                 raise
+            self._report(item, meta, "failed", _first_line(exc), started)
             self._finish(item, "failed", _first_line(exc))
             return True
         self.done_weight += item.weight
         self.eta.record(item.weight, time.monotonic() - started)
         self._close_log(item, log, "listo", "")
+        self._report(item, meta, "done", "", started)
         self._finish(item, "done", "", seconds=time.monotonic() - started)
         return True
+
+    def _report(self, item: PlanItem, meta: FileMeta, status: str, detail: str,
+                started: float) -> None:
+        """Keep what the final summary says about this file."""
+        seconds = time.monotonic() - started
+        before = _facts(item.job.src, item.info) if item.info else None
+        after = _facts_of_result(item.job.dst) if status == "done" else None
+        dst = item.job.dst
+        self.reports.append(FileReport(
+            item.job.rel, status, detail, mode=meta.mode, device=meta.device,
+            filter=self._filter_text(), before=meta.before,
+            after=meta.after if status == "done" else "",
+            size_before=before.size_bytes if before else None,
+            size_after=after.size_bytes if after else None,
+            bitrate_before=before.bitrate if before else None,
+            bitrate_after=after.bitrate if after else None,
+            seconds=seconds, steps=self.timer.result(seconds), estimated=item.weight,
+            reused=frames.chunk_ranges(self.reused) if self.reused else "",
+            result_path=dst if status == "done" else None,
+            log_path=dst.with_suffix(".log") if self.options.log else None))
+
+    def _skip_report(self, item: PlanItem, status: str, detail: str) -> None:
+        before = f"{item.info.width}x{item.info.height}" if item.info else ""
+        self.reports.append(FileReport(item.job.rel, status, detail, before=before))
+
+    def _filter_text(self) -> str:
+        name = self.options.filter_name
+        return "" if name is None or not self.options.has_filter else name
 
     def _open_log(self, item: PlanItem) -> RunLog | None:
         """Start the `--log` file next to the result (appending when the run is resumed)."""
         self.peak_disk, self._disk_key = 0, None
+        self.resumed = self.journal.has_work(item.job.rel)
         if not self.options.log or item.info is None:
             return None
         if self.environment is None:
@@ -296,9 +343,11 @@ class _Batch:
                                                         self.options)
         log = RunLog(item.job.dst.with_suffix(".log"))
         facts = _facts(item.job.src, item.info)
+        notes = (["avance anterior descartado: las opciones cambiaron"]
+                 if self.journal.invalidated and not self.resumed else [])
         log.begin(runlog.header_lines(self.argv, self.options, item.info, facts,
-                                      self.environment, datetime.now()),
-                  resumed=self.journal.has_work(item.job.rel))
+                                      self.environment, datetime.now(), notes),
+                  resumed=self.resumed)
         return log
 
     def _close_log(self, item: PlanItem, log: RunLog | None, status: str, detail: str) -> None:
@@ -359,6 +408,9 @@ class _Batch:
 
     def _reporter(self, item: PlanItem, log: RunLog | None = None) -> Report:
         def report(event: Progress) -> None:
+            self.timer.progress(event)
+            if event.reused:
+                self.reused = event.reused
             self.screen.report(item.job.rel, event)
             if log is not None:
                 log.progress(event)

@@ -147,3 +147,36 @@ def test_a_failing_probe_becomes_text_not_an_exception(monkeypatch):
     monkeypatch.setattr(runlog, "_git_commit", boom)
     lines = runlog.environment_lines([], Options())
     assert any("ffmpeg: no disponible (sin ffmpeg)" in line for line in lines)
+
+
+def test_header_shows_only_options_of_the_mode_plus_filter_and_hash():
+    from enhancer.grading import Grade, fingerprint
+    from enhancer.grading.schema import Basic
+
+    grade = Grade(name="pelicula-fria", basico=Basic(contraste=10))
+    ai = runlog.options_lines(Options(mode="ai", filter_name="pelicula-fria", filter_grade=grade))
+    text = "\n".join(ai)
+    assert "filtro: pelicula-fria" in text and fingerprint(grade) in text
+    assert "preset" not in text and "stabilize" not in text and "scale=2" in text
+    clean = "\n".join(runlog.options_lines(Options(mode="clean", fps=60)))
+    assert "preset=medium" in clean and "scale" not in clean and "model" not in clean
+    assert "fps=60" in clean and "filtro" not in clean
+
+
+def test_resume_is_marked_even_when_the_earlier_run_left_no_log(tmp_path):
+    path = tmp_path / "v.log"
+    RunLog(path).begin(["corrida con avance previo"], resumed=True)
+    assert runlog.RESUME_MARK in path.read_text()
+    assert "no dejó registro" in path.read_text()
+
+
+def test_step_timer_works_without_a_log():
+    clock = Clock()
+    timer = runlog.StepTimer(clock)
+    timer.progress(event("extraer cuadros", 0, 10))
+    clock.now += 2
+    timer.progress(Progress("escalar con IA", None, note="aviso"))
+    timer.progress(event("escalar con IA", 0, 10))
+    clock.now += 30
+    kinds = timer.result(32.0)
+    assert kinds == {"extraer": 2.0, "IA": 30.0}

@@ -310,3 +310,42 @@ def test_clean_mode_with_filter_processes_photos_too(tmp_path, video_progressive
     again = run_batch(src, tmp_path / "out", plain, screen=NullUI(),
                       console=Console(file=open(os.devnull, "w")))
     assert again.skipped == 1 and again.done == 1      # the photo (no stage) skips; video redone
+
+
+# --- reanudación y resumen -----------------------------------------------------------------
+def test_resume_is_marked_when_the_first_run_had_no_log(tree, tmp_path, quiet_env):
+    """Real case: run 1 (no --log) was cut, run 2 with --log continued; the log had no marker."""
+    go(tree, tmp_path, FakeStage(cancel_on=("b.mp4",)), Options(), cancel=threading.Event())
+    assert not (out(tmp_path) / "b.log").exists()
+    go(tree, tmp_path, FakeStage(), Options(log=True))
+    text = (out(tmp_path) / "b.log").read_text()
+    assert "── reanudación ──" in text and "no dejó registro" in text
+
+
+def test_changed_options_drop_the_work_and_say_so_instead_of_resuming(tree, tmp_path, quiet_env):
+    go(tree, tmp_path, FakeStage(cancel_on=("b.mp4",)), Options(log=True),
+       cancel=threading.Event())
+    go(tree, tmp_path, FakeStage(), Options(log=True, crf=22))
+    text = (out(tmp_path) / "b.log").read_text()
+    assert "── reanudación ──" not in text
+    assert "avance anterior descartado: las opciones cambiaron" in text
+    assert "resultado: detenido" not in text          # the old log is replaced, not mixed in
+
+
+def test_summary_carries_a_report_per_file_with_steps_and_paths(tree, tmp_path, quiet_env):
+    summary = run_batch(tree, tmp_path / "out", Options(log=True), chain=[FakeStage()],
+                        screen=NullUI(), console=Console(file=open(os.devnull, "w")),
+                        preview_seconds=5.0, choose_seconds=7.0)
+    assert [f.name for f in summary.files] == ["a.mp4", "b.mp4", "c.mp4", "foto.png"]
+    first = summary.files[0]
+    assert first.status == "done" and first.before == "160x120" == first.after
+    assert first.result_path == out(tmp_path) / "a.mp4"
+    assert first.log_path == out(tmp_path) / "a.log"
+    assert first.size_before and first.size_after and first.steps
+    assert summary.preview_seconds == 5.0 and summary.choose_seconds == 7.0
+    assert summary.elapsed >= 5.0
+
+
+def test_summary_without_log_has_no_log_path(tree, tmp_path):
+    summary, _ = go(tree, tmp_path, FakeStage())
+    assert all(f.log_path is None for f in summary.files)
