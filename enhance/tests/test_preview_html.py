@@ -21,10 +21,10 @@ def test_one_cell_per_image_grouped_by_filter_with_numbers():
     assert '<img src="normal/1.jpg" alt="normal · cuadro 1"' in page
 
 
-def test_three_checkboxes_only_first_checked():
+def test_three_checkboxes_all_checked():
     page = render(FILTERS, IMAGES)
     boxes = re.findall(r'<input type="checkbox" name="frame" value="(\d)"( checked)?>', page)
-    assert boxes == [("1", " checked"), ("2", ""), ("3", "")]
+    assert boxes == [("1", " checked"), ("2", " checked"), ("3", " checked")]
     assert all(f"Cuadro {i}" in page for i in (1, 2, 3))
 
 
@@ -47,10 +47,17 @@ def test_single_inline_script_without_external_src():
     assert "event.preventDefault()" in page
 
 
-def test_no_js_fallback_shows_every_frame_label():
+def test_mosaic_has_no_gap_and_keeps_aspect_ratio():
     page = render(FILTERS, IMAGES)
-    assert ".js .cell i { display: none; }" in page
-    assert "<b>normal<i> · 3</i></b>" in page
+    assert "gap: 0;" in page and "minmax(260px, 1fr)" in page
+    assert "object-fit: cover" not in page
+    assert ".cell img { display: block; width: 100%; height: auto;" in page
+
+
+def test_label_is_number_and_name_only():
+    page = render(FILTERS, IMAGES)
+    assert "<b>1 normal</b>" in page and "<i>" not in page
+    assert "rgba(0,0,0,.85)" in page
 
 
 def test_user_text_is_escaped():

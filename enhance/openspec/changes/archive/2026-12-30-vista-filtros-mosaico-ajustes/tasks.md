@@ -1,0 +1,6 @@
+# Tasks
+
+## 1. Ajustes
+
+- [x] 1.1 En `enhancer/preview_html.py`: los 3 checkboxes marcados por defecto (también en el estado inicial del script); `gap: 0` en el mosaico; columnas de unos 260 px mínimo (unas 6 por fila a 1600 px); `img { width: 100%; height: auto; display: block }` sin `object-fit: cover` ni alto fijo, para respetar la proporción; etiqueta `<número> <nombre>` sin el número de cuadro, con fondo casi opaco (por ejemplo `rgba(0,0,0,.85)`) y texto blanco nítido. Verifica: tests actualizados en `tests/test_preview_html.py` (los 3 marcados, la etiqueta sin "· K", sin `object-fit: cover`, `gap: 0`).
+- [x] 1.2 Comprobar con Playwright, sirviendo `/tmp/claude-1000/enh-html/filtros/` tras regenerar la página: vista inicial con 42 celdas sin huecos y proporción correcta, y visor abierto. Capturas revisadas a ojo en `/tmp/claude-1000/enh-html/mosaico2.png` y `mosaico2-visor.png`. Después, regenerar también la página del usuario con `write_index(Path('/home/fer/Downloads/filtros'), filtros, ['1.jpg','2.jpg','3.jpg'])`, que solo reemplaza `index.html` y no toca las imágenes. Integración: `uv run pytest -q tests/test_preview_html.py tests/test_preview.py` y `uv run ruff check enhancer/preview_html.py tests/`.

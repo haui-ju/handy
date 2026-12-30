@@ -59,7 +59,7 @@ kbd {
 .app { display: grid; grid-template-columns: 1fr; }
 body.open .app { grid-template-columns: minmax(0, 1fr) 46%; }
 .mosaic {
-  display: grid; gap: 2px; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  display: grid; gap: 0; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
   align-content: start;
 }
 .cell {
@@ -70,13 +70,10 @@ body.open .app { grid-template-columns: minmax(0, 1fr) 46%; }
 .cell:hover img { opacity: .85; }
 .cell b {
   position: absolute; top: 6px; left: 6px; max-width: calc(100% - 12px);
-  padding: 1px 7px; border-radius: 5px; background: rgba(0,0,0,.6);
-  backdrop-filter: blur(4px); font: 500 12px/18px var(--mono);
+  padding: 1px 7px; border-radius: 5px; background: rgba(0,0,0,.85); color: #fff;
+  font: 600 12px/18px var(--mono);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
-.cell i { font-style: normal; color: var(--muted); }
-.js .cell i { display: none; }
-.js.multi .cell i { display: inline; }
 .cell.active { outline: 2px solid #fff; outline-offset: -2px; z-index: 1; }
 .viewer {
   position: sticky; top: var(--head); height: calc(100vh - var(--head));
@@ -142,7 +139,6 @@ function open(cell) {
 function refresh() {
   const shown = boxes.filter(box => box.checked).map(box => box.value);
   cells.forEach(cell => { cell.hidden = !shown.includes(cell.dataset.index); });
-  root.classList.toggle("multi", shown.length > 1);
   if (active?.hidden) close();
 }
 
@@ -185,7 +181,7 @@ def render(filters: Mapping[str, Grade], image_names: Sequence[str]) -> str:
                       for index, image in enumerate(image_names, 1))
     boxes = "\n".join(
         f'  <label><input type="checkbox" name="frame" value="{index}"'
-        f'{" checked" if index == 1 else ""}><span>Cuadro {index}</span></label>'
+        f' checked><span>Cuadro {index}</span></label>'
         for index in range(1, len(image_names) + 1))
     return f"""<!DOCTYPE html>
 <html lang="es">
@@ -228,7 +224,7 @@ def _cell(number: int, name: str, index: int, image: str) -> str:
         f'<a class="cell" href="{folder}/{escape(image, quote=True)}" target="_blank" '
         f'data-filter="{folder}" data-index="{index}" data-number="{number}">'
         f'<img src="{folder}/{escape(image, quote=True)}" alt="{folder} · cuadro {index}" '
-        f'loading="lazy"><b>{escape(name)}<i> · {index}</i></b></a>')
+        f'loading="lazy"><b>{number} {escape(name)}</b></a>')
 
 
 def write_index(folder: Path, filters: Mapping[str, Grade], image_names: Sequence[str]) -> Path:

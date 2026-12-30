@@ -60,7 +60,7 @@ Sin nombre, `--filtro` toma 3 cuadros del video (25 %, 50 % y 75 %) y crea
 archivo, o en `<salida>/filtros/` si es una carpeta (la entrada no se toca). Luego muestra la lista
 numerada: escribe el número o el nombre; Enter elige `normal` (sin cambios); una respuesta inválida
 vuelve a preguntar. Abre `filtros/index.html` en el navegador para comparar todos los filtros
-a la vez como un mosaico (por defecto solo el cuadro 1; marca los cuadros 2 y 3 en el header): haz clic en una imagen para verla en grande a la derecha (✕ o Esc la cierran), o usa las flechas (← → cambian de imagen, ↑ ↓ de filtro en el mismo cuadro) (los números coinciden con la lista de la terminal). Necesita una terminal interactiva (si no, indica `--filtro <nombre>`). Con un
+a la vez como un mosaico sin huecos (por defecto con los 3 cuadros; desmarca los que no quieras en el header, siempre queda uno): haz clic en una imagen para verla en grande a la derecha (✕ o Esc la cierran), o usa las flechas (← → cambian de imagen, ↑ ↓ de filtro en el mismo cuadro) (los números coinciden con la lista de la terminal). Necesita una terminal interactiva (si no, indica `--filtro <nombre>`). Con un
 nombre no se crean vistas previas ni se pregunta nada. Se aplica después de la limpieza o el
 escalado y antes de la interpolación, a videos y fotos (también en modo clean), sin cambiar
 resolución, fps, duración ni audio. `--help` lista los filtros.
