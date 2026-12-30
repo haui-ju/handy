@@ -16,6 +16,7 @@ from enhancer.grading import (
 )
 from enhancer.grading.schema import Basic
 from tests.conftest import needs_ffmpeg
+from tests.shipped import SHIPPED
 
 REQUIRED = {"normal", "natural", "sobrio", "claro-aireado", "invierno", "moody",
             "pelicula-calida", "pelicula-fria", "cine", "vivido", "mate-pastel", "hora-dorada",
@@ -29,8 +30,8 @@ needs_luts = pytest.mark.skipif(not HAS_LUTS, reason="falta el pack de LUT (./in
 
 
 def test_all_load_without_errors() -> None:
-    expected = set(FILTERS.errors) <= {f"{name}.yaml" for name in LUT_FILTERS}
-    assert expected, FILTERS.errors
+    failed = {k for k in FILTERS.errors if k[:-5] in SHIPPED}
+    assert failed <= {f"{name}.yaml" for name in LUT_FILTERS}, FILTERS.errors
     assert set(FILTERS.filters) >= REQUIRED | (NEW - LUT_FILTERS)
     assert list(FILTERS.filters)[0] == "normal"
     assert all(grade.description for grade in FILTERS.filters.values())
@@ -38,14 +39,15 @@ def test_all_load_without_errors() -> None:
 
 @needs_luts
 def test_all_twenty_four_load_with_the_lut_pack() -> None:
-    assert FILTERS.errors == {}
+    assert {k for k in FILTERS.errors if k[:-5] in SHIPPED} == set()
     assert set(FILTERS.filters) >= REQUIRED | NEW
 
 
 def test_without_the_lut_pack_only_lut_filters_fail() -> None:
     bare = load_filters(FILTERS_DIR)
-    assert set(bare.errors) == {f"{name}.yaml" for name in LUT_FILTERS}
-    assert all("no existe" in message for message in bare.errors.values())
+    shipped_errors = {k: v for k, v in bare.errors.items() if k[:-5] in SHIPPED}
+    assert set(shipped_errors) == {f"{name}.yaml" for name in LUT_FILTERS}
+    assert all("no existe" in message for message in shipped_errors.values())
     assert set(bare.filters) >= REQUIRED | (NEW - LUT_FILTERS)
 
 

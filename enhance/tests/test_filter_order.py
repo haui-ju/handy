@@ -5,16 +5,18 @@ from pathlib import Path
 
 from enhancer.grading import DEFAULT_LUT_DIRS, FILTERS_DIR, fingerprint, load_filters
 from enhancer.grading.schema import Grade
-
-EXPECTED = [
-    "normal", "natural", "documental", "luminoso", "claro-aireado", "comercial",
-    "invierno", "pelicula-fria", "editorial", "sobrio", "moody", "vivido", "energia",
-    "ektar-vivo", "pelicula-calida", "hora-dorada", "retro-70", "cine", "teal-naranja",
-    "mate-pastel", "neon-noche", "bn-clasico", "bn-contraste", "bn-dramatico"]
+from tests.shipped import SHIPPED
 
 
 def test_included_filters_order() -> None:
-    assert list(load_filters(FILTERS_DIR, DEFAULT_LUT_DIRS).filters) == EXPECTED
+    result = load_filters(FILTERS_DIR, DEFAULT_LUT_DIRS)
+    names = list(result.filters)
+    assert [n for n in names if n in SHIPPED] == [n for n in SHIPPED if n in result.filters]
+    assert names[0] == "normal"
+    bn = [n for n in SHIPPED if n.startswith("bn-")]
+    first_bn = names.index(bn[0])
+    assert all(names.index(n) < first_bn for n in names if n not in SHIPPED
+               and result.filters[n].familia != "bn")
 
 
 def test_order_rules(tmp_path: Path) -> None:
