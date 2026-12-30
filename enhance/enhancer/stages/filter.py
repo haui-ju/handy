@@ -1,0 +1,133 @@
+"""Filter stage: applies the selected YAML grade (color, light, look, finish) with ffmpeg."""
+from __future__ import annotations
+
+from collections.abc import Callable
+from pathlib import Path
+
+from enhancer import encode, tools, vulkan
+from enhancer.grading import (
+    Grade,
+    Graph,
+    Measured,
+    build_graph,
+    ffmpeg_args,
+    for_still,
+    measure,
+)
+from enhancer.options import Options
+from enhancer.probe import MediaInfo
+from enhancer.stages.base import Progress, StageContext
+
+STEP_MEASURE = "midiendo color"
+STEP_APPLY = "aplicando filtro"
+SECONDS = "s"
+MEASURE_SHARE = 0.05         # fraction of the stage bar used by the one-time measurement
+
+REFERENCE_PIXELS = 1920 * 1080
+BASE_COST = 2.5              # encode seconds per video second at 1080p (10-bit HEVC, CRF 18)
+IMAGE_COST = 1.0
+EXTRA_COSTS = {"denoise_fast": 0.3, "denoise_high": 6.0, "clarity": 0.8, "lut": 0.6,
+               "deband": 0.4, "measure": 2.0}
+
+
+def needs_measure(grade: Grade) -> bool:
+    """Automatic white balance / levels need a one-time measurement of the file."""
+    return grade.correccion.balance_blancos_auto or grade.correccion.niveles_auto
+
+
+def _extra_cost(grade: Grade) -> float:
+    detail, costs = grade.detalle, EXTRA_COSTS
+    noise = detail.reduccion_ruido
+    total = costs["measure"] if needs_measure(grade) else 0.0
+    if noise.luminancia or noise.color:
+        total += costs["denoise_high"] if noise.calidad == "alta" else costs["denoise_fast"]
+    total += costs["clarity"] if grade.basico.claridad or grade.basico.textura else 0.0
+    total += costs["lut"] if grade.lut.archivo else 0.0
+    total += costs["deband"] if detail.quitar_bandas else 0.0
+    return total
+
+
+class FilterStage:
+    """Single ffmpeg pass that applies the grade (video: HEVC 10-bit; photo: PNG). Stateless."""
+
+    name = "filter"
+
+    def skip_reason(self, info: MediaInfo, options: Options) -> str | None:
+        return None if options.has_filter else "sin filtro"
+
+    def output_suffix(self, info: MediaInfo) -> str:
+        return ".mp4" if info.kind == "video" else ".png"
+
+    def weight(self, info: MediaInfo, options: Options) -> float:
+        """Estimated seconds: grows with duration, resolution and the expensive controls."""
+        grade = options.filter_grade
+        extra = _extra_cost(grade) if grade is not None else 0.0
+        if info.kind == "image":
+            return IMAGE_COST + extra * 0.1
+        pixels = info.width * info.height
+        return (info.duration or 0.0) * pixels / REFERENCE_PIXELS * (BASE_COST + extra)
+
+    def run(self, src: Path, dst: Path, info: MediaInfo, ctx: StageContext) -> None:
+        grade = ctx.options.filter_grade
+        assert grade is not None
+        try:
+            if info.kind == "image":
+                _apply_photo(src, dst, info, grade, ctx)
+            else:
+                _apply_video(src, dst, info, grade, ctx)
+        except BaseException:
+            dst.unlink(missing_ok=True)
+            raise
+
+
+def _measured(src: Path, info: MediaInfo, grade: Grade, ctx: StageContext) -> Measured | None:
+    if not needs_measure(grade):
+        return None
+    ctx.report(Progress(STEP_MEASURE, 0.0))
+    measured = measure(src, info, ctx)
+    ctx.report(Progress(STEP_MEASURE, MEASURE_SHARE))
+    return measured
+
+
+def _command(src: Path, graph: Graph, inputs_after: list[str | Path],
+             tail: list[str | Path]) -> list[str | Path]:
+    hardware, inputs = ffmpeg_args(graph)
+    chain = ["-vf", graph.chain] if graph.chain else []
+    return [tools.find("ffmpeg"), "-hide_banner", "-nostdin", "-y", *hardware,
+            "-i", src.resolve(), *inputs, *inputs_after, *chain, *tail]
+
+
+def _apply_video(src: Path, dst: Path, info: MediaInfo, grade: Grade,
+                 ctx: StageContext) -> None:
+    measured = _measured(src, info, grade, ctx)
+    start = MEASURE_SHARE if measured is not None else 0.0
+    graph = build_graph(grade, measured, vulkan=vulkan.available())
+    ctx.workdir.mkdir(parents=True, exist_ok=True)
+    tail: list[str | Path] = [*encode.video_args(ctx.options), *encode.audio_args(info),
+                              "-progress", "pipe:1", "-nostats", dst.resolve()]
+    cmd = _command(src, graph, encode.mux_args(src.resolve()), tail)
+    ctx.report(Progress(STEP_APPLY, start, unit=SECONDS, done=0.0, total=info.duration or 0.0))
+    ctx.run(cmd, on_line=_seconds_progress(ctx, info, start), cwd=ctx.workdir)
+
+
+def _apply_photo(src: Path, dst: Path, info: MediaInfo, grade: Grade,
+                 ctx: StageContext) -> None:
+    measured = _measured(src, info, grade, ctx)
+    graph = build_graph(for_still(grade), measured, vulkan=vulkan.available())
+    ctx.workdir.mkdir(parents=True, exist_ok=True)
+    ctx.report(Progress(STEP_APPLY, MEASURE_SHARE if measured is not None else 0.0))
+    cmd = _command(src, graph, [], ["-frames:v", "1", "-pix_fmt", "rgb24", dst.resolve()])
+    ctx.run(cmd, cwd=ctx.workdir)
+    ctx.report(Progress(STEP_APPLY, 1.0))
+
+
+def _seconds_progress(ctx: StageContext, info: MediaInfo, start: float) -> Callable[[str], None]:
+    """ffmpeg `-progress` callback emitting events in video seconds."""
+    duration = info.duration or 0.0
+    share = 1.0 - start
+
+    def report(fraction: float) -> None:
+        ctx.report(Progress(STEP_APPLY, start + fraction * share, unit=SECONDS,
+                            done=fraction * duration, total=duration))
+
+    return tools.ffmpeg_progress(duration, report)

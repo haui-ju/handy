@@ -286,3 +286,27 @@ def test_runner_gives_the_screen_file_meta_and_progress_events(tree, tmp_path):
     meta = screen.metas["a.mp4"]
     assert meta.before == "160x120" and meta.device == "CPU"
     assert all(p.step == "copiando" for p in screen.progress_events)
+
+
+def test_clean_mode_with_filter_processes_photos_too(tmp_path, video_progressive, image_png,
+                                                     monkeypatch):
+    """A mixed folder in clean mode with a filter: videos get clean + filter, photos the filter."""
+    from enhancer import vulkan
+    from enhancer.grading import DEFAULT_LUT_DIRS, FILTERS_DIR, load_filters
+    from enhancer.probe import probe
+    monkeypatch.setattr(vulkan, "available", lambda: False)
+    src = tmp_path / "in"
+    src.mkdir()
+    shutil.copyfile(video_progressive, src / "clip.mp4")
+    shutil.copyfile(image_png, src / "foto.png")
+    cine = load_filters(FILTERS_DIR, DEFAULT_LUT_DIRS).filters["cine"]
+    options = Options(preset="light", filter_name="cine", filter_grade=cine)
+    summary = run_batch(src, tmp_path / "out", options, screen=NullUI(),
+                        console=Console(file=open(os.devnull, "w")))
+    assert (summary.done, summary.skipped, summary.failed) == (2, 0, 0)
+    assert probe(out(tmp_path) / "foto.png").kind == "image"
+    assert probe(out(tmp_path) / "clip.mp4").has_audio
+    plain = Options(preset="light")
+    again = run_batch(src, tmp_path / "out", plain, screen=NullUI(),
+                      console=Console(file=open(os.devnull, "w")))
+    assert again.skipped == 1 and again.done == 1      # the photo (no stage) skips; video redone

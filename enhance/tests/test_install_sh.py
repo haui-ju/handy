@@ -32,6 +32,7 @@ def test_help_lists_options():
     result = sh("--help")
     assert result.returncode == 0
     assert "--no-ai" in result.stdout and "--no-rife" in result.stdout
+    assert "--luts" in result.stdout and "HaldCLUT" in result.stdout
     assert "uv" in result.stdout and "ENHANCE_SKIP_UV=1" in result.stdout
 
 
@@ -54,6 +55,33 @@ def test_skip_uv_creates_no_venv(tmp_path):
     )
     assert result.returncode == 0, result.stderr
     assert not (tmp_path / ".venv").exists()
+
+
+def test_without_luts_flag_creates_no_luts_dir(tmp_path):
+    copy = tmp_path / "install.sh"
+    shutil.copy(SCRIPT, copy)
+    result = subprocess.run(
+        [str(copy), "--no-ai"], capture_output=True, text=True, check=False,
+        env={"PATH": "/usr/bin:/bin", "ENHANCE_SKIP_PACMAN": "1", "ENHANCE_SKIP_UV": "1"},
+    )
+    assert result.returncode == 0, result.stderr
+    assert not (tmp_path / "vendor" / "luts").exists()
+
+
+def test_luts_already_installed_downloads_nothing(tmp_path):
+    copy = tmp_path / "install.sh"
+    shutil.copy(SCRIPT, copy)
+    luts = tmp_path / "vendor" / "luts" / "rawtherapee"
+    (luts / "Color" / "Fuji").mkdir(parents=True)
+    (luts / "Color" / "Fuji" / "x.png").touch()
+    (luts / "ATRIBUCION.md").write_text("ok")
+    result = subprocess.run(
+        [str(copy), "--no-ai", "--luts"], capture_output=True, text=True, check=False,
+        env={"PATH": "/usr/bin:/bin", "ENHANCE_SKIP_PACMAN": "1", "ENHANCE_SKIP_UV": "1"},
+    )
+    assert result.returncode == 0, result.stderr
+    assert "ya están instalados" in result.stdout
+    assert "Descargando" not in result.stdout + result.stderr
 
 
 def test_stale_lock_suggests_uv_lock(tmp_path):

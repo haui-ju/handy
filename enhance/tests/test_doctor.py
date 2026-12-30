@@ -60,6 +60,11 @@ def full_env(tmp_path, monkeypatch):
     """Everything installed, GPU present."""
     (tmp_path / "rife" / "rife-v4.6").mkdir(parents=True)
     (tmp_path / "realesrgan").mkdir()
+    luts = tmp_path / "luts"
+    (luts / "Color" / "Fuji").mkdir(parents=True)
+    (luts / "Color" / "Fuji" / "Fuji Velvia 50.png").touch()
+    (luts / "Negative.png").touch()  # top-level file: not a HaldCLUT of a brand folder
+    monkeypatch.setattr(doctor, "LUTS_DIR", luts)
     outputs = {
         "ffmpeg -hide_banner": [" V..... libx265  x265", " ... vidstabdetect  V->V  detect"],
         "vulkaninfo --summary": VULKAN_GPU,
@@ -179,6 +184,29 @@ def test_missing_rife_model_is_warning(full_env, tmp_path):
     (tmp_path / "rife" / "rife-v4.6").rmdir()
     result = by_key(doctor.run_checks())["rife"]
     assert result.status == "warn" and "rife-v4.6" in result.detail
+
+
+def test_luts_present_counts_hald_cluts(full_env):
+    result = by_key(doctor.run_checks())["luts"]
+    assert result.status == "ok" and result.label == "LUTs de película"
+    assert result.detail.startswith("1 HaldCLUT")
+
+
+def test_luts_absent_is_informational(full_env, tmp_path, monkeypatch):
+    monkeypatch.setattr(doctor, "LUTS_DIR", tmp_path / "no-existe")
+    results = doctor.run_checks()
+    luts = by_key(results)["luts"]
+    assert luts.status == "warn" and luts.fix == "opcional: ./install.sh --luts"
+    assert doctor.available_modes(results) == ["clean", "ai", "fps"]
+    buffer, console = capture()
+    assert doctor.main(console) == 0
+    assert "opcional: ./install.sh --luts" in buffer.getvalue()
+
+
+def test_luts_empty_folder_counts_as_absent(full_env, tmp_path, monkeypatch):
+    (tmp_path / "vacio").mkdir()
+    monkeypatch.setattr(doctor, "LUTS_DIR", tmp_path / "vacio")
+    assert by_key(doctor.run_checks())["luts"].status == "warn"
 
 
 def test_gpu_present(full_env):

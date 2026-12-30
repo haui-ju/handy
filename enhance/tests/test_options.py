@@ -45,3 +45,29 @@ def test_fingerprint_ignores_options_of_the_other_mode():
 def test_fingerprint_ignores_log():
     assert Options().fingerprint() == Options(log=True).fingerprint()
     assert Options(mode="ai").fingerprint() == Options(mode="ai", log=True).fingerprint()
+
+
+def _grade(**basico):
+    from enhancer.grading import Grade
+    from enhancer.grading.schema import Basic
+    return Grade(name="x", basico=Basic(**basico))
+
+
+def test_normal_filter_is_no_filter():
+    from enhancer.grading import Grade
+    normal = Options(filter_name="normal", filter_grade=Grade(name="normal"))
+    assert not normal.has_filter
+    assert normal.fingerprint() == Options().fingerprint()
+    assert not Options().has_filter
+
+
+def test_filter_edit_changes_the_fingerprint_but_description_does_not():
+    import dataclasses
+    a = Options(filter_name="x", filter_grade=_grade(sombras=20))
+    b = Options(filter_name="x", filter_grade=_grade(sombras=30))
+    commented = Options(filter_name="x", filter_grade=dataclasses.replace(
+        _grade(sombras=20), description="otro texto"))
+    assert a.has_filter
+    assert a.fingerprint() != Options().fingerprint()
+    assert a.fingerprint() != b.fingerprint()
+    assert a.fingerprint() == commented.fingerprint()

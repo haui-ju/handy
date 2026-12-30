@@ -319,6 +319,40 @@ trabajo intermedio se descarta.
 - **`Job`** es `Job(src, rel, dst, kind)`; los motivos de salto los calcula el runner tras el
   `probe`, preguntando a cada etapa con `skip_reason`.
 
+## Filtros (grading)
+
+Paquete `enhancer/grading/` (change `filtros`). Filtros YAML en `enhance/filtros/`, controles de
+Lightroom en español, traducidos a un único filtergraph de ffmpeg usado igual para vistas previas y
+video.
+
+- `schema.py`: dataclasses inmutables por sección y `Grade`; `load_filters(directory, lut_dirs=())
+  -> FilterSet` (`.filters` ordenado: `normal` primero y luego alfabético; `.errors`: archivo ->
+  mensaje en español); `fingerprint(grade)` (hash de los valores normalizados; los comentarios y la
+  descripción no cuentan); `is_identity(grade)`; constantes `FILTERS_DIR`, `DEFAULT_LUT_DIRS`
+  (`vendor/luts/`), `NORMAL`.
+- `mapping.py`: funciones puras por sección y todas las escalas como constantes con nombre.
+- `graph.py`: `Graph(chain, extra_inputs, needs_vulkan)`; `build_graph(grade, measured, *, vulkan)
+  -> Graph`; `ffmpeg_args(graph) -> (args globales/hw antes de las entradas, args de entradas extra)`;
+  `for_still(grade)` (quita `antiparpadeo` para una imagen suelta, donde deflicker la deja negra).
+  Comando típico: `[ffmpeg, *hw, "-i", src, *extra, "-vf", graph.chain, ...codificación...]`.
+  `chain` es "" si no hay nada que aplicar; `extra_inputs` hoy siempre está vacío (el HaldCLUT se
+  lee dentro de la cadena con `movie=`). Con `vulkan=False`, la calidad `alta` usa `nlmeans` y las
+  bandas usan `deband` en CPU. Sin `measured`, se omiten balance y niveles automáticos.
+- `analysis.py`: `Measured(gains, black, white)`; `measure(src, info, run, *, samples=5)` donde `run`
+  es un `StageContext` (usa `ctx.run`) o cualquier `callable(cmd)` (vistas previas:
+  `lambda cmd: tools.run(cmd, cancel=event)`); `measure_frames(paths)` mide imágenes ya extraídas.
+  Ganancias grayworld con tope de ±10 % y al 60 %; niveles por percentiles 1/99 con tope.
+
+Orden de la cadena: antiparpadeo, quitar bloques, ruido (en el formato de origen); luego el bloque de
+color en `gbrp16le` (balance y niveles medidos, tinte por zonas, exposición, temperatura, matiz,
+curva, neblina, contraste/saturación, intensidad, curva del usuario, HSL, gradación, LUT, textura y
+claridad, `cas`, bandas, viñeta, blanco y negro); vuelta a `yuv420p10le`; granulado solo en luma.
+
+Hallazgos de ffmpeg 9.1 que condicionan el diseño: `colorlevels` está roto en `gbrp10le` y
+`gbrp12le` (por eso se trabaja en 16 bits); `unsharp` desborda con núcleos grandes en formatos de
+10 bits (la claridad y la textura corren en `yuv444p` de 8 bits, solo luma, con 13x13 como máximo);
+`deflicker` deja negro un cuadro suelto; en `vignette` un ángulo mayor oscurece más.
+
 ## Decisiones transversales
 
 - **Binarios precompilados en `vendor/`, no AUR.** La carpeta queda autocontenida y con

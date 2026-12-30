@@ -2,6 +2,7 @@ import os
 import shutil
 import subprocess
 import sys
+import types
 from pathlib import Path
 
 import pytest
@@ -170,3 +171,68 @@ def test_enhance_script_runs_as_a_program(tmp_path):
     result = subprocess.run([sys.executable, str(ROOT / "enhance.py"), "--help"],
                             capture_output=True, text=True, env={**os.environ})
     assert result.returncode == 0 and result.stdout.startswith("uso:")
+
+
+# ----------------------------------------------------------------------- --filtro
+
+def test_named_filter_is_loaded_into_options(captured, inp, tmp_path):
+    assert cli.main([str(inp), str(tmp_path / "o"), "--filtro", "invierno"]) == 0
+    assert captured[0].filter_name == "invierno" and captured[0].has_filter
+    assert not (tmp_path / "o").exists() and not (inp.parent / "filtros").exists()
+
+
+def test_without_filtro_there_is_no_filter(captured, inp, tmp_path):
+    cli.main([str(inp), str(tmp_path / "o")])
+    assert captured[0].filter_grade is None
+
+
+def test_unknown_filter_exits_2_and_lists_the_available_ones(captured, inp, tmp_path, capsys):
+    assert cli.main([str(inp), str(tmp_path / "o"), "--filtro", "primavera"]) == 2
+    out = capsys.readouterr().out
+    assert "primavera" in out and "invierno" in out and "sobrio" in out
+    assert captured == []
+
+
+def test_invalid_yaml_shows_the_file_error(captured, inp, tmp_path, capsys, monkeypatch):
+    folder = tmp_path / "filtros"
+    folder.mkdir()
+    (folder / "mio.yaml").write_text("nombre: mio\nbasico: { sombra: 20 }\n")
+    monkeypatch.setattr(cli, "FILTERS_DIR", folder)
+    assert cli.main([str(inp), str(tmp_path / "o"), "--filtro", "mio"]) == 2
+    out = capsys.readouterr().out
+    assert "mio.yaml" in out and "sombras" in out
+    assert captured == []
+
+
+def test_bare_filtro_without_a_terminal_exits_2(captured, inp, tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(sys, "stdin", open(os.devnull))
+    assert cli.main([str(inp), str(tmp_path / "o"), "--filtro"]) == 2
+    assert "--filtro <nombre>" in capsys.readouterr().out
+    assert captured == []
+
+
+def test_bare_filtro_previews_then_asks_before_processing(monkeypatch, inp, tmp_path):
+    order: list[str] = []
+    monkeypatch.setattr(sys, "stdin", types.SimpleNamespace(isatty=lambda: True))
+    monkeypatch.setattr(cli.preview, "generate",
+                        lambda *a, **k: order.append("previews") or tmp_path / "filtros")
+    monkeypatch.setattr(cli.preview, "choose",
+                        lambda *a, **k: order.append("ask") or "cine")
+    seen: list[Options] = []
+
+    def fake(input_path, output, options, **kwargs):
+        order.append("run")
+        seen.append(options)
+        return Summary(1, 0, 0, False, 0.1, None)
+
+    monkeypatch.setattr(cli, "run_batch", fake)
+    assert cli.main([str(inp), str(tmp_path / "o"), "--filtro"]) == 0
+    assert order == ["previews", "ask", "run"]
+    assert seen[0].filter_name == "cine"
+
+
+def test_help_describes_filtro_and_lists_filters(capsys):
+    with pytest.raises(SystemExit):
+        cli.main(["--help"])
+    out = capsys.readouterr().out
+    assert "--filtro" in out and "invierno" in out and "normal" in out

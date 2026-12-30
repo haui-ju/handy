@@ -6,6 +6,8 @@ import json
 from dataclasses import asdict, dataclass
 from typing import Literal
 
+from enhancer.grading import NORMAL, Grade, fingerprint, is_identity
+
 MODES = ("clean", "ai")
 PRESETS = ("light", "medium", "strong")
 SCALES = (2, 3, 4)
@@ -28,6 +30,8 @@ class Options:
     crf: int = 18
     dry_run: bool = False
     log: bool = False
+    filter_name: str | None = None
+    filter_grade: Grade | None = None
 
     def __post_init__(self) -> None:
         _check("--mode", self.mode, MODES)
@@ -39,10 +43,22 @@ class Options:
         if self.fps is not None and self.fps < 1:
             raise OptionsError("--fps debe ser un entero mayor o igual a 1.")
 
+    @property
+    def has_filter(self) -> bool:
+        """True when a filter that changes the image is selected (`normal` is no filter)."""
+        grade = self.filter_grade
+        return grade is not None and self.filter_name != NORMAL and not is_identity(grade)
+
     def fingerprint(self) -> str:
-        """Stable hash of what affects the result (ignores dry_run, log and unused options)."""
+        """Stable hash of what affects the result (ignores dry_run, log and unused options).
+
+        The filter counts only when active, through its normalized content (comments excluded).
+        """
         data = asdict(self)
-        del data["dry_run"], data["log"]
+        del data["dry_run"], data["log"], data["filter_name"], data["filter_grade"]
+        if self.has_filter:
+            assert self.filter_grade is not None
+            data["filter"] = [self.filter_name, fingerprint(self.filter_grade)]
         for name in _ignored_fields(self.mode):
             del data[name]
         blob = json.dumps(data, sort_keys=True)

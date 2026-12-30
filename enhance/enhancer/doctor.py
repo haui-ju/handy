@@ -30,6 +30,8 @@ PACMAN_FFMPEG = "sudo pacman -S --needed ffmpeg"
 INSTALL_FIX = "./install.sh"
 UV_SYNC_FIX = "uv sync"
 PACMAN_UV = "sudo pacman -S --needed uv"
+LUTS_DIR = Path(__file__).resolve().parent.parent / "vendor" / "luts" / "rawtherapee"
+LUTS_FIX = "opcional: ./install.sh --luts"
 VULKAN_FIX = "sudo pacman -S --needed vulkan-intel vulkan-icd-loader vulkan-tools"
 
 
@@ -178,6 +180,14 @@ def check_rife() -> CheckResult:
     return _check_ai_tool("rife", "RIFE", "rife-ncnn-vulkan", "rife", RIFE_MODEL)
 
 
+# --- Film LUTs (optional pack; never affects the modes) ---------------------
+def check_luts() -> CheckResult:
+    count = len(list(LUTS_DIR.glob("*/*/*.png"))) if LUTS_DIR.is_dir() else 0
+    if count:
+        return _ok("luts", "LUTs de película", f"{count} HaldCLUT en {LUTS_DIR}")
+    return _warn("luts", "LUTs de película", "Pack de LUT de película no instalado", LUTS_FIX)
+
+
 # --- GPU --------------------------------------------------------------------
 def _gpu_devices(lines: list[str]) -> list[str]:
     """Names of non-CPU Vulkan devices found in `vulkaninfo --summary` output."""
@@ -251,6 +261,7 @@ CHECKS: tuple[tuple[str, str, Check], ...] = (
     ("realesrgan", "Real-ESRGAN", check_realesrgan),
     ("rife", "RIFE", check_rife),
     ("gpu", "GPU Vulkan", check_gpu),
+    ("luts", "LUTs de película", check_luts),
 )
 
 

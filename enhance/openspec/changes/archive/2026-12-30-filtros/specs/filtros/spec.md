@@ -1,0 +1,165 @@
+# Spec Delta
+
+## Purpose
+
+Dar a videos y fotos un acabado profesional (corrección técnica, luz, color, look y acabado) con filtros definidos en archivos YAML comentados que usan los controles estándar de Lightroom, elegidos viendo vistas previas.
+
+## ADDED Requirements
+
+### Requirement: Filtros en YAML comentado
+Cada filtro SHALL ser un archivo `enhance/filtros/<nombre>.yaml` con `nombre`, `descripcion` y secciones opcionales `correccion`, `basico`, `curva`, `mezcla_colores`, `gradacion_color`, `lut`, `detalle` y `efectos`. Toda sección y todo campo MUST ser opcional: lo ausente no cambia nada. El nombre del filtro es el del archivo sin extensión.
+
+#### Scenario: Filtro nuevo del usuario
+- **WHEN** el usuario crea `enhance/filtros/mio.yaml` con `basico: { sombras: 20 }`
+- **THEN** `mio` aparece en la lista de filtros y `--filtro mio` solo abre las sombras
+
+#### Scenario: Comentarios
+- **WHEN** un YAML tiene comentarios con `#` al lado de los campos
+- **THEN** se cargan igual que sin comentarios
+
+### Requirement: Validación con mensajes claros
+El sistema SHALL rechazar un filtro con una sección o un campo desconocido, un valor fuera de rango, un tipo incorrecto o un YAML mal formado. El mensaje MUST estar en español y nombrar el archivo, el campo y el rango o la línea. Un filtro inválido MUST NOT impedir usar los demás.
+
+#### Scenario: Campo mal escrito
+- **WHEN** un YAML tiene `basico: { sombra: 20 }`
+- **THEN** se informa que `basico.sombra` no existe y se sugiere `sombras`, y los demás filtros siguen disponibles
+
+#### Scenario: Valor fuera de rango
+- **WHEN** un YAML tiene `basico: { contraste: 150 }`
+- **THEN** se informa que `basico.contraste` admite de -100 a 100
+
+#### Scenario: YAML mal formado
+- **WHEN** un archivo tiene un error de sintaxis YAML
+- **THEN** se informa el archivo y la línea del error
+
+### Requirement: Controles estándar
+Los filtros SHALL ofrecer los controles del panel Básico de Lightroom en español, con escala de -100 a 100 (la exposición, en EV de -3 a 3), además de curva de tonos, mezcla de colores por 8 colores, gradación de color, LUT, detalle (ruido, enfoque, bandas) y efectos (viñeta, granulado, blanco y negro). Cada control, su rango y su efecto MUST documentarse en `enhance/filtros/README.md`.
+
+#### Scenario: Abrir sombras
+- **WHEN** se aplica un filtro con `basico: { sombras: 40 }`
+- **THEN** las zonas oscuras del resultado quedan más claras y las iluminaciones apenas cambian
+
+#### Scenario: Realzar morados
+- **WHEN** se aplica `mezcla_colores: { morado: { saturacion: 30 } }`
+- **THEN** los tonos morados quedan más saturados y la saturación de los demás colores no cambia por ese ajuste
+
+#### Scenario: Más frío
+- **WHEN** se aplica `basico: { temperatura: -30 }`
+- **THEN** el resultado es más azul que el original, y con `temperatura: 30` es más amarillo
+
+### Requirement: Corrección técnica automática
+La sección `correccion` SHALL permitir `balance_blancos_auto`, `niveles_auto`, `antiparpadeo`, `quitar_bloques` (`false`, `suave` o `fuerte`), `tinte_sombras` y `tinte_luces`. El balance de blancos y los niveles automáticos MUST medirse una sola vez por archivo, con varios cuadros, y aplicarse de forma constante a todo el video. La corrección de balance MUST limitarse a un máximo de ±10 % por canal.
+
+#### Scenario: Tinte de luces de interior
+- **WHEN** un video con dominante verdosa se procesa con `balance_blancos_auto: true`
+- **THEN** el promedio de color del resultado es más neutro que el original y la corrección es igual en todos los cuadros
+
+#### Scenario: Video sin problemas de color
+- **WHEN** un video ya neutro se procesa con `balance_blancos_auto: true`
+- **THEN** la corrección aplicada es mínima
+
+### Requirement: Reducción de ruido en dos calidades
+`detalle.reduccion_ruido` SHALL admitir `calidad: rapida` (por defecto) o `calidad: alta`. La calidad alta MUST usar la GPU por Vulkan cuando está disponible y, si no, el mismo algoritmo en CPU, con un aviso de que será más lento. El resultado MUST ser equivalente con GPU y con CPU.
+
+#### Scenario: Calidad alta con GPU
+- **WHEN** un filtro pide `reduccion_ruido: { luminancia: 30, calidad: alta }` y hay GPU Vulkan
+- **THEN** el ruido se reduce en la GPU y el resultado conserva más detalle que la calidad rápida con el mismo valor
+
+#### Scenario: Calidad alta sin GPU
+- **WHEN** no hay GPU Vulkan
+- **THEN** se procesa en CPU y se muestra un aviso de que tardará más
+
+### Requirement: Filtros incluidos
+El sistema SHALL incluir al menos estos filtros: `normal` (sin ajustes), `natural`, `sobrio`, `claro-aireado`, `invierno`, `moody`, `pelicula-calida`, `pelicula-fria`, `cine`, `vivido`, `mate-pastel`, `hora-dorada`, `bn-contraste` y `bn-clasico`.
+
+#### Scenario: Lista de filtros
+- **WHEN** el usuario pide la elección de filtro
+- **THEN** la lista contiene al menos esos 14 filtros, cada uno con su descripción
+
+### Requirement: Carácter de los filtros clave
+`natural` SHALL mejorar la luz y la definición sin cambiar el tono. `invierno` SHALL aumentar el brillo, abrir las sombras, enfriar la temperatura y realzar los morados. `sobrio` SHALL oscurecer levemente, bajar la saturación general y profundizar los negros sin teñir la imagen de azul.
+
+#### Scenario: Sobrio no es azul
+- **WHEN** se aplica `sobrio` a un video neutro
+- **THEN** la luminancia media baja, la saturación media baja, y la relación azul/rojo del resultado cambia menos que con `invierno`
+
+### Requirement: Filtros incluidos protegen la piel
+Ningún filtro incluido, salvo los de blanco y negro, SHALL subir la saturación de naranja o rojo más de +10, bajar su luminancia ni usar una saturación de gradación en sombras mayor a 20.
+
+#### Scenario: Revisión de los filtros incluidos
+- **WHEN** se revisan los valores de los filtros incluidos en color
+- **THEN** todos cumplen los límites de naranja, rojo y sombras
+
+### Requirement: Aplicación del filtro al resultado
+Con un filtro distinto de `normal`, el sistema SHALL aplicar sus ajustes a cada video y foto procesados, después de la limpieza o el escalado y antes de la interpolación, sin cambiar la resolución, los fps, la duración, el audio ni los metadatos. Con `normal`, o sin `--filtro`, MUST NOT agregarse ningún paso.
+
+#### Scenario: Video con invierno
+- **WHEN** se procesa un video con `--filtro invierno`
+- **THEN** el resultado tiene la misma resolución, fps, duración y audio que sin filtro, y su luminancia media es mayor y su tono más frío
+
+#### Scenario: Foto en modo clean
+- **WHEN** se procesa una carpeta con fotos en modo clean con `--filtro cine`
+- **THEN** las fotos se guardan con el filtro aplicado, en lugar de saltarse
+
+#### Scenario: Normal
+- **WHEN** se procesa con `--filtro normal`
+- **THEN** el resultado es idéntico al de procesar sin `--filtro`
+
+### Requirement: Cambios en el filtro reprocesan
+La huella de opciones SHALL incluir el nombre del filtro y su contenido normalizado, de modo que editar un YAML haga reprocesar lo hecho con ese filtro. Editar solo comentarios MUST NOT provocar el reprocesamiento.
+
+#### Scenario: Ajuste editado
+- **WHEN** el usuario edita un valor de `invierno.yaml` y repite el comando
+- **THEN** los archivos hechos con `invierno` se procesan de nuevo
+
+#### Scenario: Solo comentarios
+- **WHEN** el usuario cambia solo comentarios del YAML y repite el comando
+- **THEN** los archivos hechos se saltan como hechos
+
+### Requirement: LUT con intensidad
+La sección `lut` SHALL aceptar `archivo` (ruta a un `.cube` o a un HaldCLUT `.png`, absoluta, relativa a `enhance/filtros/` o relativa a la carpeta de packs descargados) e `intensidad` de 0 a 100. Un archivo inexistente o ilegible MUST rechazar el filtro con un mensaje claro.
+
+#### Scenario: LUT a media intensidad
+- **WHEN** un filtro usa un `.cube` con `intensidad: 50`
+- **THEN** el resultado queda a mitad de camino entre la imagen sin LUT y la imagen con el LUT completo
+
+#### Scenario: LUT inexistente
+- **WHEN** `archivo` apunta a un `.cube` que no existe
+- **THEN** el filtro se rechaza nombrando la ruta
+
+### Requirement: Vistas previas de los filtros
+Con `--filtro` sin valor, el sistema SHALL tomar 3 cuadros del video (al 25 %, 50 % y 75 % de su duración) y crear una carpeta `filtros/` con una subcarpeta por filtro disponible, incluida `normal`, con esas 3 imágenes y el filtro aplicado (`1.jpg`, `2.jpg`, `3.jpg`). Si la carpeta ya existe, sus imágenes MUST reemplazarse.
+
+#### Scenario: Generar vistas previas
+- **WHEN** el usuario ejecuta `uv run enhance.py /home/fer/Downloads/video.mp4 /home/fer/Downloads --mode ai --filtro`
+- **THEN** existe `/home/fer/Downloads/filtros/<nombre>/1.jpg`, `2.jpg` y `3.jpg` para cada filtro
+
+### Requirement: Elección interactiva del filtro
+Después de generar las vistas previas, el sistema SHALL mostrar la lista numerada de filtros con su descripción y la ruta de las vistas previas, y esperar el número o el nombre. Enter sin texto MUST elegir `normal`. Una respuesta inválida MUST volver a preguntar. Sin terminal interactiva, el programa MUST terminar con código 2 y pedir `--filtro <nombre>`.
+
+#### Scenario: Enter
+- **WHEN** el usuario presiona Enter sin escribir nada
+- **THEN** el procesamiento continúa con `normal`
+
+#### Scenario: Respuesta inválida
+- **WHEN** el usuario escribe un número o un nombre que no existe
+- **THEN** se muestra un aviso y se vuelve a preguntar
+
+#### Scenario: Filtro directo
+- **WHEN** el usuario pasa `--filtro invierno` o `--filtro normal`
+- **THEN** no se crea la carpeta `filtros/`, no se pregunta nada y el procesamiento empieza directo
+
+#### Scenario: Sin terminal
+- **WHEN** se pasa `--filtro` sin valor y la entrada estándar no es una terminal
+- **THEN** el programa termina con código 2 pidiendo indicar el filtro
+
+### Requirement: Ubicación de las vistas previas
+La carpeta `filtros/` SHALL crearse junto al video cuando la entrada es un archivo. Cuando la entrada es una carpeta, MUST crearse en `<output>/filtros/` para no modificar la entrada.
+
+#### Scenario: Entrada de un archivo
+- **WHEN** la entrada es `/home/fer/Downloads/video.mp4`
+- **THEN** las vistas previas quedan en `/home/fer/Downloads/filtros/`
+
+#### Scenario: Entrada de una carpeta
+- **WHEN** la entrada es una carpeta con varios videos
+- **THEN** las vistas previas quedan en `<output>/filtros/` y la carpeta de entrada no cambia

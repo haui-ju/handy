@@ -31,6 +31,8 @@ STEP_KINDS: dict[str, str] = {
     "unir tramos y audio": "unir",
     "analizando movimiento": "analizar",
     "limpiando": "limpiar",
+    "midiendo color": "medir",
+    "aplicando filtro": "filtro",
 }
 FRAME_KINDS = ("IA",)
 

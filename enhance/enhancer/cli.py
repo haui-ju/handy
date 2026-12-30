@@ -2,18 +2,22 @@
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import importlib
 import sys
+import threading
 from collections.abc import Sequence
 from pathlib import Path
 
 from rich.console import Console
 
-from enhancer import tools
+from enhancer import preview, tools
+from enhancer.grading import DEFAULT_LUT_DIRS, FILTERS_DIR, FilterSet, Grade, load_filters
 from enhancer.options import Options, OptionsError
 from enhancer.runner import run_batch
 
 EXIT_OK, EXIT_FAILURES, EXIT_USAGE, EXIT_MISSING, EXIT_CANCELLED = 0, 1, 2, 3, 130
+ASK = "\0ask"      # value of a bare `--filtro`: generate previews and ask
 
 DESCRIPTION = """\
 Mejora la calidad de videos y fotos en tu máquina, sin servicios en la nube.
@@ -37,9 +41,18 @@ class SpanishParser(argparse.ArgumentParser):
         return super().format_help().replace("usage:", "uso:", 1)
 
 
-def build_parser() -> argparse.ArgumentParser:
+def _filters_epilog(filters: FilterSet) -> str:
+    lines = ["filtros disponibles (carpeta filtros/, puedes crear los tuyos):"]
+    lines += [f"  {name:<16} {grade.description}" for name, grade in filters.filters.items()]
+    lines += [f"  (con error) {message}" for message in filters.errors.values()]
+    return "\n".join(lines)
+
+
+def build_parser(filters: FilterSet | None = None) -> argparse.ArgumentParser:
+    filters = filters or _load_filters()
     parser = SpanishParser(prog="enhance.py", usage="enhance.py <entrada> <salida> [opciones]",
-                           description=DESCRIPTION, add_help=False,
+                           description=DESCRIPTION, epilog=_filters_epilog(filters),
+                           add_help=False,
                            formatter_class=argparse.RawDescriptionHelpFormatter)
     parser._positionals.title = "argumentos"
     parser._optionals.title = "opciones"
@@ -65,7 +78,14 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--log", action="store_true",
                         help="escribe junto a cada resultado un <nombre>.log con tiempos, "
                         "comandos y un resumen para analizar la velocidad")
+    parser.add_argument("--filtro", nargs="?", const=ASK, metavar="NOMBRE",
+                        help="aplica un acabado profesional: luz, color y definición (ver la lista abajo). Sin nombre, genera "
+                        "vistas previas de todos y te deja elegir; normal = sin cambios")
     return parser
+
+
+def _load_filters() -> FilterSet:
+    return load_filters(FILTERS_DIR, DEFAULT_LUT_DIRS)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -73,14 +93,26 @@ def main(argv: Sequence[str] | None = None) -> int:
     console = Console()
     if args[:1] == ["doctor"]:
         return _doctor(console)
-    parsed = build_parser().parse_args(args)
+    filters = _load_filters()
+    parsed = build_parser(filters).parse_args(args)
     try:
         options = _options_from(parsed, console)
         _check_paths(parsed.input, parsed.output)
-    except (OptionsError, PathError) as exc:
+        options = _with_filter(parsed, options, filters, console)
+    except (OptionsError, PathError, FilterError, preview.PreviewError) as exc:
         console.print(f"[red]Error:[/red] {exc}")
         return EXIT_USAGE
+    except (KeyboardInterrupt, EOFError):
+        console.print("\nCancelado.")
+        return EXIT_CANCELLED
+    except (tools.ToolMissing, tools.ToolFailed) as exc:
+        console.print(f"[red]Error:[/red] {exc}")
+        return EXIT_MISSING
     return _run(parsed, options, console)
+
+
+class FilterError(ValueError):
+    """Invalid or missing filter selection (Spanish message)."""
 
 
 class PathError(ValueError):
@@ -100,6 +132,39 @@ def _options_from(parsed: argparse.Namespace, console: Console) -> Options:
     extra = {key: value for key, value in given.items() if value is not None}
     return Options(mode=parsed.mode, stabilize=bool(parsed.stabilize), fps=parsed.fps,
                    crf=parsed.crf, dry_run=parsed.dry_run, log=parsed.log, **extra)
+
+
+def _with_filter(parsed: argparse.Namespace, options: Options, filters: FilterSet,
+                 console: Console) -> Options:
+    """Resolve `--filtro` (a name, or the interactive choice) before the live screen starts."""
+    if parsed.filtro is None:
+        return options
+    if parsed.filtro == ASK:
+        name = _ask_filter(parsed, filters, console)
+    else:
+        name = parsed.filtro
+    return dataclasses.replace(options, filter_name=name, filter_grade=_grade(name, filters))
+
+
+def _grade(name: str, filters: FilterSet) -> Grade:
+    if name in filters.filters:
+        return filters.filters[name]
+    if f"{name}.yaml" in filters.errors:
+        raise FilterError(f"el filtro '{name}' es inválido.\n  {filters.errors[f'{name}.yaml']}")
+    raise FilterError(f"no existe el filtro '{name}'. Filtros disponibles: "
+                      f"{', '.join(filters.filters)}.")
+
+
+def _ask_filter(parsed: argparse.Namespace, filters: FilterSet, console: Console) -> str:
+    if not sys.stdin.isatty():
+        raise FilterError("--filtro sin nombre necesita una terminal interactiva; "
+                          "indica el filtro con --filtro <nombre>.")
+    for message in filters.errors.values():
+        console.print(f"[yellow]Aviso:[/yellow] filtro con error, no disponible: {message}")
+    cancel = threading.Event()
+    folder = preview.generate(parsed.input, parsed.output, filters.filters, console=console,
+                              cancel=cancel)
+    return preview.choose(filters.filters, folder, console)
 
 
 def _warn_ignored(parsed: argparse.Namespace, console: Console) -> None:

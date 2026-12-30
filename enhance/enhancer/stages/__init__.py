@@ -14,8 +14,10 @@ PACKAGE = "enhancer.stages"
 
 
 def build_chain(options: Options) -> list[Stage]:
-    """Stages for these options, in order: clean | upscale, then interpolate."""
+    """Stages for these options, in order: clean | upscale, filter (if any), interpolate."""
     names = ["clean" if options.mode == "clean" else "upscale"]
+    if options.has_filter:
+        names.append("filter")
     if options.fps is not None:
         names.append("interpolate")
     return [_load(name) for name in names]

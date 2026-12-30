@@ -27,6 +27,18 @@ def test_chain_order(monkeypatch, options, expected):
     assert [s.name for s in stages.build_chain(options)] == expected
 
 
+def test_filter_goes_between_clean_or_upscale_and_interpolate(monkeypatch):
+    from enhancer.grading import Grade
+    from enhancer.grading.schema import Basic
+    fake_modules(monkeypatch, "clean", "upscale", "filter", "interpolate")
+    grade = Grade(name="x", basico=Basic(sombras=20))
+    for mode, first in (("clean", "clean"), ("ai", "upscale")):
+        options = Options(mode=mode, fps=60, filter_name="x", filter_grade=grade)
+        assert [s.name for s in stages.build_chain(options)] == [first, "filter", "interpolate"]
+    normal = Options(filter_name="normal", filter_grade=Grade(name="normal"))
+    assert [s.name for s in stages.build_chain(normal)] == ["clean"]
+
+
 def test_missing_stage_raises_clear_spanish_error(monkeypatch):
     monkeypatch.setitem(sys.modules, "enhancer.stages.clean", None)  # import -> ModuleNotFoundError
     with pytest.raises(NotImplementedError, match="'clean' aún no está implementada"):

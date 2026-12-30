@@ -35,11 +35,45 @@ uv run enhance.py --help
 | `--crf` | 0–51, calidad del encode final (menor es mejor) | `18` |
 | `--dry-run` | bandera | apagado |
 | `--log` | bandera, escribe `<nombre>.log` junto a cada resultado | apagado |
+| `--filtro [NOMBRE]` | filtro de color de `filtros/`; sin nombre genera vistas previas y pregunta | sin filtro |
 
 Las opciones que no corresponden al modo elegido se ignoran con un aviso.
 
 Códigos de salida: `0` todo bien, `1` hubo archivos fallidos, `2` argumentos inválidos,
 `3` falta una herramienta o una etapa, `130` cancelado con Ctrl+C.
+
+## Filtros de color (`--filtro`)
+
+Dan un acabado profesional (corrección, luz, color, look, detalle) con archivos YAML comentados
+que usan los controles de Lightroom en español. Hay 14 en `filtros/`: `normal`, `natural`,
+`sobrio`, `claro-aireado`, `invierno`, `moody`, `pelicula-calida`, `pelicula-fria`, `cine`,
+`vivido`, `mate-pastel`, `hora-dorada`, `bn-contraste` y `bn-clasico`.
+
+```bash
+uv run enhance.py video.mp4 salida --filtro invierno      # aplica ese filtro directo
+uv run enhance.py video.mp4 salida --filtro               # vistas previas + elegir
+uv run enhance.py carpeta salida --preset light --filtro sobrio
+```
+
+Sin nombre, `--filtro` toma 3 cuadros del video (25 %, 50 % y 75 %) y crea
+`filtros/<nombre>/1.jpg, 2.jpg, 3.jpg` para cada filtro: junto al video si la entrada es un
+archivo, o en `<salida>/filtros/` si es una carpeta (la entrada no se toca). Luego muestra la lista
+numerada: escribe el número o el nombre; Enter elige `normal` (sin cambios); una respuesta inválida
+vuelve a preguntar. Necesita una terminal interactiva (si no, indica `--filtro <nombre>`). Con un
+nombre no se crean vistas previas ni se pregunta nada. Se aplica después de la limpieza o el
+escalado y antes de la interpolación, a videos y fotos (también en modo clean), sin cambiar
+resolución, fps, duración ni audio. `--help` lista los filtros.
+
+Para crear o ajustar uno, copia un YAML de `filtros/`, cambia el valor y úsalo por su nombre (el
+campo `nombre:` debe ser igual al del archivo). Cada control, rango y efecto está en
+[filtros/README.md](filtros/README.md). Editar un valor reprocesa lo hecho con ese filtro; editar
+solo comentarios no.
+
+Costo de tiempo (video vertical 576x1024, 10 s, modo clean light, esta máquina, `--log`): el filtro
+es un encode extra a 10 bits. Con `invierno` (ruido rápido) tardó 10,6 s de filtro + 0,9 s de medir
+el color (0,94 × tiempo real) sobre 5,7 s de limpieza; con `sobrio` (reducción de ruido de calidad
+alta en la GPU) 26,6 s de filtro (0,38 × tiempo real). Las vistas previas de los 14 filtros tardan
+unos 8 s. Mira el reparto exacto con `--log`.
 
 ## Qué se genera
 
@@ -154,6 +188,7 @@ Qué hace:
 | ----------- | --------------------------------------------------------------- |
 | `--no-ai`   | No descarga nada a `vendor/` (solo sistema y entorno de Python) |
 | `--no-rife` | Omite RIFE (unos 430 MB); Real-ESRGAN sí se instala             |
+| `--luts`    | Descarga además los LUT de película de RawTherapee (HaldCLUT, unos 400 MB, CC BY-SA 4.0) a `vendor/luts/rawtherapee/`, con SHA-256 y `ATRIBUCION.md`; sin esta opción no se baja ninguno. `doctor` informa si están |
 | `--help`    | Muestra el uso                                                  |
 
 `ruff` y `shellcheck` son opcionales (desarrollo): `sudo pacman -S --needed ruff shellcheck`.

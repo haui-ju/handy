@@ -13,12 +13,16 @@ ESRGAN_SHA256="e5aa6eb131234b87c0c51f82b89390f5e3e642b7b70f2b9bbe95b6a285a40c96"
 RIFE_URL="https://github.com/nihui/rife-ncnn-vulkan/releases/download/20221029/rife-ncnn-vulkan-20221029-ubuntu.zip"
 RIFE_SHA256="1e2c7ee7fa7daa326542d50622f0afedc80cf6f1858bda411d16385ffa5cdf68"
 RIFE_MODEL="rife-v4.6"
+LUTS_URL="https://rawtherapee.com/shared/HaldCLUT.zip"
+LUTS_SHA256="0ffca81f30c72d7bbb85adab0ed98bbdeb0e1034cd6f5986f9f993bb66999dc2"
+LUTS_DIR="$VENDOR/luts/rawtherapee"
 
 PACMAN_PACKAGES=(ffmpeg vulkan-intel vulkan-icd-loader vulkan-tools unzip curl uv)
 OPTIONAL_PACKAGES=(ruff shellcheck)
 
 WITH_AI=1
 WITH_RIFE=1
+WITH_LUTS=0
 WORK_DIR=""
 EXTRACTED=""
 
@@ -33,6 +37,8 @@ los binarios de Real-ESRGAN y RIFE, verificando su SHA-256.
 Opciones:
   --no-ai     no descarga nada a vendor/ (solo dependencias de sistema)
   --no-rife   omite RIFE (unos 430 MB); Real-ESRGAN sí se instala
+  --luts      descarga además los LUT de película de RawTherapee (HaldCLUT,
+              unos 400 MB, CC BY-SA 4.0) a vendor/luts/rawtherapee/
   --help      muestra esta ayuda
 
 Variable de entorno:
@@ -61,6 +67,7 @@ parse_args() {
     case "$arg" in
       --no-ai) WITH_AI=0 ;;
       --no-rife) WITH_RIFE=0 ;;
+      --luts) WITH_LUTS=1 ;;
       --help | -h) usage; exit 0 ;;
       *) printf 'Opción desconocida: %s\n\n' "$arg" >&2; usage >&2; exit 2 ;;
     esac
@@ -199,6 +206,49 @@ install_ai_binaries() {
   install_rife
 }
 
+# --- LUT de película (opcional, --luts) ---------------------------------------
+luts_installed() {
+  [[ -f "$LUTS_DIR/ATRIBUCION.md" ]] && compgen -G "$LUTS_DIR/*/*/*.png" >/dev/null
+}
+
+write_luts_attribution() {
+  cat >"$LUTS_DIR/ATRIBUCION.md" <<ATTRIBUTION
+# RawTherapee Film Simulation Collection
+
+Colección de HaldCLUT (emulación de película), versión 2015-09-20.
+
+- Licencia: Creative Commons Attribution-ShareAlike 4.0 (CC BY-SA 4.0),
+  https://creativecommons.org/licenses/by-sa/4.0/
+- Autores: Pat David, Pavlov Dmitry, Michael Ezra
+- Origen: $LUTS_URL
+  (más información: https://rawpedia.rawtherapee.com/Film_Simulation)
+- SHA-256 del zip original: $LUTS_SHA256
+
+Los nombres de marca que aparecen en los archivos son solo informativos: indican
+qué película se aproxima. Los autores no están afiliados a esas marcas.
+Los LUT no se modificaron; si los adaptas y los redistribuyes, la licencia
+exige atribución y la misma licencia.
+ATTRIBUTION
+}
+
+install_luts() {
+  local root
+  if ((WITH_LUTS == 0)); then return 0; fi
+  if luts_installed; then
+    log "LUT de película: ya están instalados."
+    return 0
+  fi
+  [[ -n "$WORK_DIR" ]] || init_work_dir
+  fetch_and_extract luts "$LUTS_URL" "$LUTS_SHA256"
+  root="$EXTRACTED/HaldCLUT"
+  [[ -d "$root" ]] || die "el pack de LUT no tiene la estructura esperada (falta HaldCLUT/)"
+  rm -rf "${LUTS_DIR:?}"
+  mkdir -p "$VENDOR/luts"
+  mv "$root" "$LUTS_DIR"
+  write_luts_attribution
+  log "LUT de película: instalados en vendor/luts/rawtherapee/ (CC BY-SA 4.0)."
+}
+
 # --- Entorno de Python (uv) ---------------------------------------------------
 setup_python_env() {
   if [[ "${ENHANCE_SKIP_UV:-0}" == "1" ]]; then
@@ -224,6 +274,7 @@ main() {
   install_system_packages
   setup_python_env
   install_ai_binaries
+  install_luts
   report_missing_after_skip
   run_doctor
 }

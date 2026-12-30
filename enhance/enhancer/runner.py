@@ -20,6 +20,7 @@ from enhancer.options import Options
 from enhancer.probe import MediaInfo, ProbeError, probe
 from enhancer.runlog import MediaFacts, Outcome, RunLog
 from enhancer.stages import build_chain, clean, interpolate, upscale
+from enhancer.stages import filter as filter_stage
 from enhancer.stages.base import NullTrace, Progress, Report, Stage, StageContext, Trace
 from enhancer.state import Journal
 from enhancer.ui import UI, FileMeta, PlainLog, Summary
@@ -101,6 +102,8 @@ def _mode_text(names: set[str], options: Options) -> str:
         parts.append(f"ai · {upscale.MODELS[options.model].name} x{options.scale}")
     if "clean" in names:
         parts.append(f"clean · {options.preset}" + (" + estabilizar" if options.stabilize else ""))
+    if "filter" in names:
+        parts.append(f"filtro · {options.filter_name}")
     if "interpolate" in names:
         parts.append(f"{options.fps} fps · {interpolate.MODEL}")
     return " · ".join(parts)
@@ -108,18 +111,28 @@ def _mode_text(names: set[str], options: Options) -> str:
 
 def _expected_steps(item: PlanItem, names: set[str], options: Options) -> tuple[str, ...]:
     assert item.info is not None
+    applying = _filter_steps(options) if "filter" in names else []
     if item.info.kind == "image":
-        return (upscale.STEP_ORIENT, upscale.STEP_SCALE) if "upscale" in names else ()
+        scaling = [upscale.STEP_ORIENT, upscale.STEP_SCALE] if "upscale" in names else []
+        return tuple(scaling + applying)
     steps: list[str] = []
     if "clean" in names:
         steps += [clean.LABEL_ANALYZE] if options.stabilize else []
         steps.append(clean.LABEL_CLEAN)
+        steps += applying
     chunked = [frames.STEP_EXTRACT]
     chunked += [upscale.STEP_SCALE] if "upscale" in names else []
     chunked += [interpolate.STEP_INTERPOLATE] if "interpolate" in names else []
     if names & {"upscale", "interpolate"}:
         steps += [*chunked, frames.STEP_ASSEMBLE, frames.STEP_CONCAT]
+        steps += applying if "clean" not in names else []
     return tuple(steps)
+
+
+def _filter_steps(options: Options) -> list[str]:
+    grade = options.filter_grade
+    measuring = grade is not None and filter_stage.needs_measure(grade)
+    return ([filter_stage.STEP_MEASURE] if measuring else []) + [filter_stage.STEP_APPLY]
 
 
 def estimate_size(item: PlanItem, options: Options) -> tuple[int, int] | None:
