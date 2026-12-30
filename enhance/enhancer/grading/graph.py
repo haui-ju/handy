@@ -7,6 +7,8 @@ Public API of the `enhancer.grading` package (re-exported by `__init__`):
 - `analysis.measure(src, info, run, samples=5) -> Measured` and
   `analysis.measure_frames(paths) -> Measured` (white balance gains and levels, measured once).
 - `build_graph(grade, measured, *, vulkan) -> Graph` and `ffmpeg_args(graph)`.
+- `lut.prepare(...)` bakes the point-wise color block into a cached HaldCLUT that `baked=` swaps
+  in for those operations (video only; the live chain is the fallback and what stills use).
 - `build_pre` / `build_post` split that graph in two (technical correction before the AI, look
   at chunk assembly); `Share` + `build_share` say which part a stage absorbs.
 
@@ -97,42 +99,67 @@ def _finish(grade: Grade, vulkan: bool) -> tuple[list[str], bool]:
     return parts, used
 
 
+def point_ops(grade: Grade, measured: Measured | None, scope: str) -> list[str]:
+    """The point-wise color operations (each maps a pixel color independently of its neighbours,
+    its position and the frame number) of `scope`: "pre" (technical fixes), "post" (the look) or
+    "all". They are contiguous in the graph, so a LUT baked from them keeps the order."""
+    fixes = [part for part in _fixes(grade, measured) if part]
+    look = [part for part in _look(grade) if part]
+    return {"pre": fixes, "post": look, "all": [*fixes, *look]}[scope]
+
+
+def lut_step(baked: Path) -> str:
+    """Filter segment applying a baked HaldCLUT in the working format (read with `movie=`).
+    haldclut reads planar gbr formats with the planes swapped, so it runs in packed rgb48le."""
+    return (f"format={mapping.HALD_FORMAT}[m];movie={mapping.quote(baked)},"
+            f"format={mapping.HALD_FORMAT}[h];[m][h]haldclut=interp=tetrahedral,"
+            f"format={WORKING_FORMAT}")
+
+
 def _compose(prepare: list[str], body: list[str], grain: str) -> str:
     """prepare (source format) + body in the working format + grain."""
     body = [part for part in body if part]
     parts = list(prepare)
     if body:
-        parts += [f"format={WORKING_FORMAT}", *body, f"format={OUTPUT_FORMAT}"]
+        enter = [] if body[0].startswith(f"format={mapping.HALD_FORMAT}[m]") else [
+            f"format={WORKING_FORMAT}"]
+        parts += [*enter, *body, f"format={OUTPUT_FORMAT}"]
     if grain:
         parts += [f"format={OUTPUT_FORMAT}", grain] if not body else [grain]
     return _join(parts)
 
 
-def build_graph(grade: Grade, measured: Measured | None, *, vulkan: bool) -> Graph:
-    """Translate `grade` into a filtergraph. `vulkan=False` falls back to CPU nlmeans/deband."""
+def build_graph(grade: Grade, measured: Measured | None, *, vulkan: bool,
+                baked: Path | None = None) -> Graph:
+    """Translate `grade` into a filtergraph. `vulkan=False` falls back to CPU nlmeans/deband.
+    `baked` is a HaldCLUT of `point_ops(..., "all")` (see `lut.py`) that replaces them."""
     prepare, gpu_denoise = _prepare(grade, vulkan)
     finish, gpu_deband = _finish(grade, vulkan)
-    body = [*_fixes(grade, measured), *_look(grade), *finish]
+    color = [lut_step(baked)] if baked else [*_fixes(grade, measured), *_look(grade)]
+    body = [*color, *finish]
     chain = _compose(prepare, body, mapping.grain(grade.efectos))
     return Graph(chain, (), gpu_denoise or gpu_deband)
 
 
-def build_pre(grade: Grade, measured: Measured | None, *, vulkan: bool) -> Graph:
+def build_pre(grade: Grade, measured: Measured | None, *, vulkan: bool,
+              baked: Path | None = None) -> Graph:
     """Technical correction applied before the AI: deflicker, deblock, denoise and the measured
     white balance / levels / zone tint. Outputs `rgb24` when the color block runs (PNG frames)."""
     prepare, gpu = _prepare(grade, vulkan)
-    fixes = [part for part in _fixes(grade, measured) if part]
+    fixes = [lut_step(baked)] if baked else [part for part in _fixes(grade, measured) if part]
     parts = list(prepare)
     if fixes:
         parts += [f"format={WORKING_FORMAT}", *fixes, f"format={PRE_OUTPUT_FORMAT}"]
     return Graph(_join(parts), (), gpu)
 
 
-def build_post(grade: Grade, measured: Measured | None, *, vulkan: bool) -> Graph:
+def build_post(grade: Grade, measured: Measured | None, *, vulkan: bool,
+               baked: Path | None = None) -> Graph:
     """The look, applied while assembling a chunk: everything `build_pre` does not cover.
     `build_pre` + `build_post` do the same work as `build_graph`, without repeating a step."""
     finish, gpu = _finish(grade, vulkan)
-    chain = _compose([], [*_look(grade), *finish], mapping.grain(grade.efectos))
+    look = [lut_step(baked)] if baked else _look(grade)
+    chain = _compose([], [*look, *finish], mapping.grain(grade.efectos))
     return Graph(chain, (), gpu)
 
 
@@ -149,12 +176,18 @@ class Share:
         return self.pre and self.post
 
 
-def build_share(share: Share, *, vulkan: bool) -> Graph:
-    """Graph for what `share` covers: pre+post together is exactly `build_graph`."""
+def share_scope(share: Share) -> str:
+    """Which point-wise block `share` covers: "all", "pre" or "post"."""
+    return "all" if share.whole() else "pre" if share.pre else "post"
+
+
+def build_share(share: Share, *, vulkan: bool, baked: Path | None = None) -> Graph:
+    """Graph for what `share` covers: pre+post together is exactly `build_graph`.
+    `baked` is the LUT of `share_scope(share)`."""
     if share.whole():
-        return build_graph(share.grade, share.measured, vulkan=vulkan)
+        return build_graph(share.grade, share.measured, vulkan=vulkan, baked=baked)
     build = build_pre if share.pre else build_post
-    return build(share.grade, share.measured, vulkan=vulkan)
+    return build(share.grade, share.measured, vulkan=vulkan, baked=baked)
 
 
 def ffmpeg_args(graph: Graph) -> tuple[list[str], list[str]]:

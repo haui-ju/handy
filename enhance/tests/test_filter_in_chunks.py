@@ -138,5 +138,8 @@ def test_clean_fuses_the_whole_filter_in_one_pass(video_progressive, tmp_path) -
     dst = tmp_path / "out.mp4"
     info = probe.probe(video_progressive)
     CleanStage().run(video_progressive, dst, info, ctx)
-    assert len(commands) == 1 and "exposure" in commands[0][commands[0].index("-vf") + 1]
+    encode = commands[-1]            # an earlier command may bake the point-wise color into a LUT
+    chain = encode[encode.index("-vf") + 1]
+    assert sum("-vf" in c and "-progress" in c for c in commands) == 1
+    assert "haldclut" in chain or "exposure" in chain
     assert _luma(dst, tmp_path) > _luma(video_progressive, tmp_path) + 3

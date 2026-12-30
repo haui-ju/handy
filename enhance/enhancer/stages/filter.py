@@ -12,6 +12,7 @@ from enhancer.grading import (
     build_graph,
     ffmpeg_args,
     for_still,
+    lut,
     measure,
 )
 from enhancer.options import Options
@@ -130,8 +131,9 @@ def _apply_video(src: Path, dst: Path, info: MediaInfo, grade: Grade,
                  ctx: StageContext) -> None:
     measured = _measured(src, info, grade, ctx)
     start = MEASURE_SHARE if measured is not None else 0.0
-    graph = build_graph(grade, measured, vulkan=vulkan.available())
     ctx.workdir.mkdir(parents=True, exist_ok=True)
+    baked = lut.prepare(grade, measured, "all", ctx.workdir, ctx.run)
+    graph = build_graph(grade, measured, vulkan=vulkan.available(), baked=baked)
     tail: list[str | Path] = [*encode.audio_args(info),
                               "-progress", "pipe:1", "-nostats", dst.resolve()]
     ctx.report(Progress(STEP_APPLY, start, unit=SECONDS, done=0.0, total=info.duration or 0.0))

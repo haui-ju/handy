@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from enhancer import encode, stabilize, tools, vulkan
-from enhancer.grading import build_share, ffmpeg_args
+from enhancer.grading import build_share, ffmpeg_args, lut, share_scope
 from enhancer.options import Options
 from enhancer.probe import MediaInfo
 from enhancer.stages.base import Progress, StageContext
@@ -131,7 +131,9 @@ def _full_chain(info: MediaInfo, ctx: StageContext, trf: str | None) -> tuple[st
     chain = build_filters(info, ctx.options, trf=trf)
     if ctx.share is None:
         return chain, []
-    graph = build_share(ctx.share, vulkan=vulkan.available())
+    share = ctx.share
+    baked = lut.prepare(share.grade, share.measured, share_scope(share), ctx.workdir, ctx.run)
+    graph = build_share(share, vulkan=vulkan.available(), baked=baked)
     joined = ",".join(part for part in (chain, graph.chain) if part)
     return joined, ffmpeg_args(graph)[0]
 

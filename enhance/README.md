@@ -219,6 +219,8 @@ Un filtro es un YAML con los controles de Lightroom en español (Básico, curva,
    → gradación → LUT → detalle (nitidez, bandas) → efectos (viñeta, B/N, grano)
 ```
 
+En video, todo el color puntual (balance, niveles, básico, curva, mezcla, gradación, LUT) se hornea una vez en un HaldCLUT que se guarda en la carpeta de trabajo y se aplica con `haldclut` (unas 6 veces más rápido, visualmente idéntico); si el horneado falla se usa la cadena normal.
+
 Se parte en dos fases:
 
 ```

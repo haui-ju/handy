@@ -18,7 +18,7 @@ from fractions import Fraction
 from pathlib import Path
 
 from enhancer import encode, stabilize, tools, vulkan
-from enhancer.grading import Graph, Share, build_share, ffmpeg_args
+from enhancer.grading import Graph, Share, build_share, ffmpeg_args, lut, share_scope
 from enhancer.options import Options
 from enhancer.probe import MediaInfo
 from enhancer.stages.base import Progress, StageContext
@@ -70,11 +70,16 @@ def share_graphs(ctx: StageContext) -> tuple[Graph | None, Graph | None]:
     share: Share | None = ctx.share
     if share is None:
         return None, None
-    pre = build_share(Share(share.grade, share.measured, True, False),
-                      vulkan=vulkan.available()) if share.pre else None
-    post = build_share(Share(share.grade, share.measured, False, True),
-                       vulkan=vulkan.available()) if share.post else None
+    grade, measured = share.grade, share.measured
+    pre = _share_graph(ctx, Share(grade, measured, True, False)) if share.pre else None
+    post = _share_graph(ctx, Share(grade, measured, False, True)) if share.post else None
     return (pre if pre and pre.chain else None), (post if post and post.chain else None)
+
+
+def _share_graph(ctx: StageContext, part: Share) -> Graph:
+    """Graph of one half of the filter, with its point-wise color baked into a LUT if possible."""
+    baked = lut.prepare(part.grade, part.measured, share_scope(part), ctx.workdir, ctx.run)
+    return build_share(part, vulkan=vulkan.available(), baked=baked)
 
 
 @dataclass(frozen=True)

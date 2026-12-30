@@ -25,6 +25,9 @@ from enhancer.grading.schema import (
 
 # ffmpeg's colorlevels is broken in gbrp10le/gbrp12le, so the color block works in 16 bit.
 WORKING_FORMAT = "gbrp16le"
+# ffmpeg's haldclut mixes up the planes of planar gbr formats (red and blue come out swapped),
+# so it runs in packed 16-bit RGB.
+HALD_FORMAT = "rgb48le"
 # --- temperature (negative = cooler; in ffmpeg a HIGHER kelvin value looks bluer) ---
 TEMP_NEUTRAL_K = 6500.0
 TEMP_K_PER_POINT = 30.0
@@ -286,9 +289,9 @@ def lut(lut_section: Lut) -> str:
     path = lut_section.path
     opacity = lut_section.intensidad / 100
     if path.suffix.lower() == ".png":
-        apply = (f"split[l0][l1];movie={quote(path)}[hald];"
-                 f"[l1][hald]haldclut=interp=tetrahedral[lg];[lg][l0]blend=all_opacity={num(opacity)}")
-        return apply
+        return (f"split[l0][l1];movie={quote(path)},format={HALD_FORMAT}[hald];"
+                f"[l1]format={HALD_FORMAT}[l2];[l2][hald]haldclut=interp=tetrahedral,"
+                f"format={WORKING_FORMAT}[lg];[lg][l0]blend=all_opacity={num(opacity)}")
     cube = f"lut3d=file={quote(path)}:interp=tetrahedral"
     if opacity >= 1:
         return cube
