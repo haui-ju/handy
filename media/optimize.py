@@ -5,12 +5,14 @@ Uso:
   optimize.py ENTRADA SALIDA                 carpeta (con subcarpetas) o un solo archivo
   optimize.py ENTRADA SALIDA --quality 97    mas calidad, algo mas de peso
   optimize.py ENTRADA SALIDA --denoise no    nunca limpiar ruido
+  optimize.py ENTRADA SALIDA --min-size 5    copia tal cual los videos de menos de 5 MB
 
 ENTRADA: una carpeta (con subcarpetas) o un solo video o imagen.
 SALIDA:  siempre una carpeta; dentro se crea optimized/.
 
 Guarda en SALIDA/optimized/ con las mismas carpetas. Nunca modifica el origen.
-Si un archivo no ahorra lo suficiente o no se puede comprimir bien, copia el original.
+Copia el original si un video es muy ligero o no baja de peso, si una foto ahorra menos
+del 10 %, o si no se puede comprimir bien.
 Puedes cortarlo con Ctrl+C: al repetir el comando sigue donde quedo."""
 import argparse, fcntl, hashlib, io, json, math, os, re, shutil, signal, statistics, struct
 import subprocess, sys, tempfile, threading, time, zlib
@@ -42,7 +44,8 @@ GPU = "/dev/dri/renderD128"
 RUIDO = 3          # ruido en zonas lisas: lo normal es 0-1; visible desde ~3
 OSCURO = 40        # brillo medio (16-235)
 SEG, MUESTRAS = 0.7, 6
-AHORRO = 0.10
+MINIMO_MB = 10     # los videos mas ligeros que esto se copian tal cual
+AHORRO_FOTO = 0.10 # una foto se optimiza solo si baja al menos esto
 VIDEOS_A_LA_VEZ, FOTOS_A_LA_VEZ = 2, 8
 Image.MAX_IMAGE_PIXELS = 400_000_000
 
@@ -832,6 +835,8 @@ def main():
     p.add_argument("--quality", type=float, default=95, help="parecido con el original, de 70 a 98 (95)")
     p.add_argument("--denoise", choices=["auto", "si", "no"], default="auto",
                    help="limpiar ruido: solo si lo detecta (auto), siempre o nunca")
+    p.add_argument("--min-size", type=float, default=MINIMO_MB, metavar="MB",
+                   help=f"copia tal cual los videos que pesen menos de estos MB; 0 los optimiza todos ({MINIMO_MB})")
     a = p.parse_args()
     con = Console(highlight=False)
 
@@ -840,6 +845,9 @@ def main():
         sys.exit(1)
     if not 70 <= a.quality <= 98:
         salir("--quality debe estar entre 70 y 98")
+    if not 0 <= a.min_size < math.inf:
+        salir("--min-size debe ser 0 o más")
+    minimo = a.min_size * 1e6
     for x in ("ffmpeg", "ffprobe", "djpeg"):
         if not shutil.which(x):
             salir(f"Falta el programa {x}")
@@ -898,13 +906,18 @@ def main():
     trabajos, listos = [], 0
     for f in archivos:
         rel = f.relative_to(base)
-        t = {"src": f, "rel": str(rel), "tipo": tipo_de(f), "peso": 1, "previo": reg.d.get(str(prefijo / rel)),
+        t = {"src": f, "rel": str(rel), "tipo": tipo_de(f), "peso": 1, "tam": 1, "conf": conf, "previo": reg.d.get(str(prefijo / rel)),
              "clave": str(prefijo / rel), "opt": opt / prefijo / destino[f], "igual": opt / prefijo / rel}
         try:
             st = f.stat()
-            t["peso"] = max(1, st.st_size)
+            t["tam"] = max(1, st.st_size)
+            es_foto = t["tipo"] == "foto"
+            ligero = not es_foto and 0 < st.st_size < minimo
+            t["peso"] = max(1, st.st_size // 50) if ligero else t["tam"]    # copiar es casi inmediato
+            t["conf"] = conf + ("" if es_foto else "|ligero" if ligero else "|mb")
             v = t["previo"]
-            if v and v["conf"] == conf and v["estado"] != "FALLIDO":
+            igual = v and (v["conf"] == t["conf"] or not ligero and v["conf"] == conf and v["estado"] == "OPTIMIZADO")
+            if igual and v["estado"] != "FALLIDO":
                 d = opt / v["destino"]
                 if d.is_file() and d.stat().st_size == v["ahora"]:
                     if v["marca"] == marca(st):
@@ -926,7 +939,7 @@ def main():
         con.print(Text("No hay nada pendiente." if archivos else "No encontre fotos ni videos.", "green" if archivos else "yellow"))
         shutil.rmtree(raiz_tmp, ignore_errors=True)
         return 0
-    necesario = sum(t["peso"] for t in trabajos)
+    necesario = sum(t["tam"] for t in trabajos)
     if shutil.disk_usage(opt).free < necesario * 1.05 + 5e8:
         con.print(Text(f"Aviso: podria faltar espacio (hay {mb(shutil.disk_usage(opt).free)}, "
                        f"como maximo hacen falta {mb(necesario)})", "yellow"))
@@ -940,7 +953,7 @@ def main():
             log.write(f"{time.strftime('%F %T')} {t}\n")
             log.flush()
     anotar(f"##### INICIO {visible(ruta)} | {len(trabajos)} pendientes, {listos} hechos, {ignorados} ignorados | "
-           f"calidad {a.quality:g}, limpieza {a.denoise}, {'grafica' if gpu else 'procesador'}")
+           f"calidad {a.quality:g}, limpieza {a.denoise}, minimo {a.min_size:g} MB, {'grafica' if gpu else 'procesador'}")
     panel = Panel_(con, str(ruta), trabajos, listos)
 
     def copiar(src, dst):
@@ -975,6 +988,8 @@ def main():
             try:
                 if not antes:
                     raise NoConviene("esta vacio")
+                if t["tipo"] == "video" and antes < minimo:
+                    raise NoConviene(f"pesa menos de {a.min_size:g} MB")
                 etapa = lambda x, q: panel.etapa(k, x, q)
                 e = src.suffix.lower()
                 if t["tipo"] == "video":
@@ -985,8 +1000,10 @@ def main():
                     motivo, limpio = hacer_png(src, nuevo, tmp, a, etapa)
                 else:
                     raise NoConviene(f"formato {e[1:].upper()}, se deja igual")
-                if nuevo.stat().st_size > antes * (1 if limpio else 1 - AHORRO):
-                    raise NoConviene(f"ahorra menos del {AHORRO:.0%}")
+                if t["tipo"] == "foto" and not limpio and nuevo.stat().st_size > antes * (1 - AHORRO_FOTO):
+                    raise NoConviene(f"ahorra menos del {AHORRO_FOTO:.0%}")
+                if nuevo.stat().st_size >= antes:
+                    raise NoConviene("no baja de peso")
                 if marca(src.stat()) != m:
                     raise OSError(5, "el original cambio mientras se procesaba")
                 shutil.copystat(src, nuevo)
@@ -1018,9 +1035,9 @@ def main():
             rd = str(dst.relative_to(opt))
             if v and v.get("destino") and v["destino"] != rd:      # version anterior con otra extension
                 viejo = opt / v["destino"]
-                if viejo.is_file() and viejo.stat().st_size == v["ahora"] and viejo not in propios:
+                if viejo.is_file() and viejo.stat().st_size == v["ahora"] and viejo not in propios - {t["opt"], t["igual"]}:
                     viejo.unlink()
-            reg.poner({"origen": t["clave"], "sha": sha, "marca": m, "conf": conf, "estado": estado,
+            reg.poner({"origen": t["clave"], "sha": sha, "marca": m, "conf": t["conf"], "estado": estado,
                        "destino": rd, "antes": antes, "ahora": ahora})
         panel.acabar(k, t, estado, antes, ahora, motivo)
         cifras = f"{mb(antes)} -> {mb(ahora)} (-{1 - ahora / antes:.0%})" if estado == "OPTIMIZADO" else mb(antes)
