@@ -1,0 +1,209 @@
+#!/usr/bin/env bash
+# Instala las dependencias de enhance: paquetes de sistema y binarios de IA en vendor/.
+# Es idempotente: repetirlo solo completa lo que falta.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+VENDOR="$ROOT/vendor"
+
+# --- Versiones fijadas (cambiar URL y hash juntos) ---------------------------
+ESRGAN_URL="https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesrgan-ncnn-vulkan-20220424-ubuntu.zip"
+ESRGAN_SHA256="e5aa6eb131234b87c0c51f82b89390f5e3e642b7b70f2b9bbe95b6a285a40c96"
+RIFE_URL="https://github.com/nihui/rife-ncnn-vulkan/releases/download/20221029/rife-ncnn-vulkan-20221029-ubuntu.zip"
+RIFE_SHA256="1e2c7ee7fa7daa326542d50622f0afedc80cf6f1858bda411d16385ffa5cdf68"
+RIFE_MODEL="rife-v4.6"
+
+PACMAN_PACKAGES=(ffmpeg python python-rich python-pytest vulkan-intel
+  vulkan-icd-loader vulkan-tools unzip curl)
+OPTIONAL_PACKAGES=(ruff shellcheck)
+
+WITH_AI=1
+WITH_RIFE=1
+WORK_DIR=""
+EXTRACTED=""
+
+usage() {
+  cat <<'USAGE'
+Uso: ./install.sh [opciones]
+
+Instala las dependencias de sistema (pacman en Arch) y descarga a vendor/
+los binarios de Real-ESRGAN y RIFE, verificando su SHA-256.
+
+Opciones:
+  --no-ai     no descarga nada a vendor/ (solo dependencias de sistema)
+  --no-rife   omite RIFE (unos 430 MB); Real-ESRGAN sí se instala
+  --help      muestra esta ayuda
+
+Variable de entorno:
+  ENHANCE_SKIP_PACMAN=1   no usa pacman: solo informa los paquetes faltantes
+USAGE
+}
+
+log() { printf '%s\n' "$*"; }
+warn() { printf '! %s\n' "$*" >&2; }
+die() { printf 'Error: %s\n' "$*" >&2; exit 1; }
+
+cleanup() {
+  if [[ -n "$WORK_DIR" ]]; then rm -rf "$WORK_DIR"; fi
+}
+trap cleanup EXIT
+
+init_work_dir() {
+  mkdir -p "$VENDOR"
+  WORK_DIR="$(mktemp -d "$VENDOR/.tmp.XXXXXX")"
+}
+
+parse_args() {
+  local arg
+  for arg in "$@"; do
+    case "$arg" in
+      --no-ai) WITH_AI=0 ;;
+      --no-rife) WITH_RIFE=0 ;;
+      --help | -h) usage; exit 0 ;;
+      *) printf 'Opción desconocida: %s\n\n' "$arg" >&2; usage >&2; exit 2 ;;
+    esac
+  done
+}
+
+# --- Dependencias de sistema -------------------------------------------------
+is_arch() {
+  [[ -f /etc/arch-release ]] || command -v pacman >/dev/null 2>&1
+}
+
+missing_packages() {
+  local pkg
+  for pkg in "$@"; do
+    pacman -Q "$pkg" >/dev/null 2>&1 || printf '%s\n' "$pkg"
+  done
+}
+
+install_system_packages() {
+  local missing=()
+  if [[ "${ENHANCE_SKIP_PACMAN:-0}" == "1" ]] || ! is_arch; then
+    log "Instala a mano estos paquetes: ${PACMAN_PACKAGES[*]}"
+    log "Recomendados (opcionales): ${OPTIONAL_PACKAGES[*]}"
+    return 0
+  fi
+  mapfile -t missing < <(missing_packages "${PACMAN_PACKAGES[@]}")
+  if ((${#missing[@]} == 0)); then
+    log "Paquetes de sistema: ya están instalados."
+  else
+    log "Instalando paquetes faltantes: ${missing[*]}"
+    sudo pacman -S --needed "${missing[@]}" ||
+      die "pacman falló. Reintenta: sudo pacman -S --needed ${missing[*]}"
+  fi
+  suggest_optional
+}
+
+suggest_optional() {
+  local opt=()
+  mapfile -t opt < <(missing_packages "${OPTIONAL_PACKAGES[@]}")
+  if ((${#opt[@]} > 0)); then
+    log "Opcionales sin instalar (desarrollo): sudo pacman -S --needed ${opt[*]}"
+  fi
+}
+
+report_missing_after_skip() {
+  local missing=()
+  is_arch || return 0
+  mapfile -t missing < <(missing_packages "${PACMAN_PACKAGES[@]}" "${OPTIONAL_PACKAGES[@]}")
+  if ((${#missing[@]} > 0)); then
+    warn "Faltan paquetes de sistema: ${missing[*]}"
+    warn "Instálalos con: sudo pacman -S --needed ${missing[*]}"
+  fi
+}
+
+# --- Descarga verificada -----------------------------------------------------
+download_verified() {
+  local url="$1" expected="$2" dest="$3" actual
+  log "Descargando $(basename "$url")..." >&2
+  curl --fail --silent --show-error --location --retry 3 --retry-delay 2 --output "$dest" "$url" ||
+    { rm -f "$dest"; die "no se pudo descargar $url. Revisa tu conexión y vuelve a ejecutar ./install.sh"; }
+  actual="$(sha256sum "$dest" | cut -d' ' -f1)"
+  if [[ "$actual" != "$expected" ]]; then
+    rm -f "$dest"
+    die "SHA-256 distinto para $(basename "$url"): esperado $expected, obtenido $actual"
+  fi
+}
+
+fetch_and_extract() {
+  # fetch_and_extract NAME URL SHA256 -> deja el contenido en $EXTRACTED
+  local name="$1"
+  mkdir -p "$WORK_DIR/$name"
+  download_verified "$2" "$3" "$WORK_DIR/$name/pkg.zip"
+  unzip -q "$WORK_DIR/$name/pkg.zip" -d "$WORK_DIR/$name/out"
+  rm -f "$WORK_DIR/$name/pkg.zip"
+  EXTRACTED="$WORK_DIR/$name/out"
+}
+
+esrgan_installed() {
+  [[ -x "$VENDOR/bin/realesrgan-ncnn-vulkan" ]] &&
+    compgen -G "$VENDOR/models/realesrgan/*.param" >/dev/null
+}
+
+rife_installed() {
+  [[ -x "$VENDOR/bin/rife-ncnn-vulkan" ]] &&
+    [[ -d "$VENDOR/models/rife/$RIFE_MODEL" ]]
+}
+
+install_esrgan() {
+  local out
+  if esrgan_installed; then
+    log "Real-ESRGAN: ya está instalado."
+    return 0
+  fi
+  fetch_and_extract esrgan "$ESRGAN_URL" "$ESRGAN_SHA256"
+  out="$EXTRACTED"
+  mkdir -p "$VENDOR/bin" "$VENDOR/models"
+  rm -rf "$VENDOR/models/realesrgan"
+  mv "$out/models" "$VENDOR/models/realesrgan"
+  install -m 755 "$out/realesrgan-ncnn-vulkan" "$VENDOR/bin/realesrgan-ncnn-vulkan"
+  log "Real-ESRGAN: instalado."
+}
+
+install_rife() {
+  local out root
+  if ((WITH_RIFE == 0)); then
+    log "RIFE: omitido (--no-rife)."
+    return 0
+  fi
+  if rife_installed; then
+    log "RIFE: ya está instalado."
+    return 0
+  fi
+  fetch_and_extract rife "$RIFE_URL" "$RIFE_SHA256"
+  out="$EXTRACTED"
+  root="$(find "$out" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
+  mkdir -p "$VENDOR/bin" "$VENDOR/models/rife"
+  rm -rf "${VENDOR:?}/models/rife/$RIFE_MODEL"
+  mv "$root/$RIFE_MODEL" "$VENDOR/models/rife/$RIFE_MODEL"
+  install -m 755 "$root/rife-ncnn-vulkan" "$VENDOR/bin/rife-ncnn-vulkan"
+  log "RIFE: instalado ($RIFE_MODEL)."
+}
+
+install_ai_binaries() {
+  if ((WITH_AI == 0)); then
+    log "Binarios de IA: omitidos (--no-ai)."
+    return 0
+  fi
+  init_work_dir
+  install_esrgan
+  install_rife
+}
+
+run_doctor() {
+  if [[ -f "$ROOT/enhance.py" ]]; then
+    log ""
+    python3 "$ROOT/enhance.py" doctor || true
+  fi
+}
+
+main() {
+  parse_args "$@"
+  install_system_packages
+  install_ai_binaries
+  report_missing_after_skip
+  run_doctor
+}
+
+main "$@"
