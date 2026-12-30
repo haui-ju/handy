@@ -1,4 +1,4 @@
-"""Static HTML page that shows every filter preview side by side (no JavaScript)."""
+"""Static HTML page that shows every filter preview side by side (arrow keys optional)."""
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
@@ -67,6 +67,7 @@ h2 { margin: 0; font-size: 16px; font-weight: 600; }
   color: var(--muted); border: 1px dashed var(--line-hover); border-radius: 8px;
 }
 .viewer:has(:target) .empty { display: none; }
+.hint { margin: 12px 0 0; color: var(--muted); font-size: 13px; text-align: center; }
 footer { color: var(--muted); padding: 8px 24px 32px; font-size: 13px; width: 46%; }
 @media (max-width: 999px) {
   .list, header, footer { width: auto; }
@@ -75,6 +76,41 @@ footer { color: var(--muted); padding: 8px 24px 32px; font-size: 13px; width: 46
   }
   .viewer img { flex: none; height: auto; max-height: 80vh; }
 }
+"""
+
+
+SCRIPT = """
+const rows = [...document.querySelectorAll("article")]
+  .map(card => [...card.querySelectorAll(".frames a")]);
+const MOVES = {ArrowRight: [0, 1], ArrowLeft: [0, -1], ArrowDown: [1, 0], ArrowUp: [-1, 0]};
+
+// Next [filter, image] for an arrow key; stays put at the edges.
+function nextPosition(key, [row, col]) {
+  const [dRow, dCol] = MOVES[key];
+  if (dRow) {
+    const target = row + dRow;
+    return target >= 0 && target < rows.length && col < rows[target].length
+      ? [target, col] : [row, col];
+  }
+  const flat = rows.flat();
+  const at = flat.indexOf(rows[row][col]) + dCol;
+  if (at < 0 || at >= flat.length) return [row, col];
+  const link = flat[at];
+  const target = rows.findIndex(r => r.includes(link));
+  return [target, rows[target].indexOf(link)];
+}
+
+document.addEventListener("keydown", event => {
+  if (!(event.key in MOVES) || event.ctrlKey || event.metaKey || event.altKey
+      || event.shiftKey) return;
+  event.preventDefault();
+  const row = rows.findIndex(r => r.some(a => a.hash === location.hash));
+  const [r, c] = row < 0 ? [0, 0]
+    : nextPosition(event.key, [row, rows[row].findIndex(a => a.hash === location.hash)]);
+  const link = rows[r][c];
+  if (link.hash !== location.hash) location.replace(link.hash);
+  link.scrollIntoView({block: "nearest", behavior: "smooth"});
+});
 """
 
 
@@ -91,7 +127,7 @@ def _figure_id(name: str, index: int) -> str:
 
 
 def render(filters: Mapping[str, Grade], image_names: Sequence[str]) -> str:
-    """Full HTML document: a list of numbered cards plus a CSS-only (`:target`) viewer."""
+    """Full HTML document: a list of numbered cards plus a `:target` viewer."""
     cards = "\n".join(_card(number, name, grade.description, image_names)
                       for number, (name, grade) in enumerate(filters.items(), 1))
     figures = "\n".join(_figure(number, name, image_names)
@@ -118,10 +154,12 @@ def render(filters: Mapping[str, Grade], image_names: Sequence[str]) -> str:
 <aside class="viewer">
 <div class="empty"><p>Haz clic en una imagen<br>para verla aquí en grande.</p></div>
 {figures}
+<p class="hint"><kbd>←</kbd> <kbd>→</kbd> imagen · <kbd>↑</kbd> <kbd>↓</kbd> filtro</p>
 </aside>
 </div>
 <footer>Generado por enhance · las imágenes se crean sobre el video original,
 sin la mejora con IA</footer>
+<script>{SCRIPT}</script>
 </body>
 </html>
 """
@@ -130,7 +168,8 @@ sin la mejora con IA</footer>
 def _card(number: int, name: str, description: str, image_names: Sequence[str]) -> str:
     folder = escape(name, quote=True)
     frames = "\n".join(
-        f'      <a href="#{escape(_figure_id(name, index), quote=True)}">'
+        f'      <a href="#{escape(_figure_id(name, index), quote=True)}" '
+        f'data-filter="{folder}" data-index="{index}">'
         f'<img src="{folder}/{escape(image, quote=True)}" '
         f'alt="{folder} · cuadro {index}"></a>'
         for index, image in enumerate(image_names, 1))

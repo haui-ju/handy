@@ -26,7 +26,8 @@ def test_thumbnails_link_to_their_figure_in_the_viewer():
     for name in FILTERS:
         for index, image in enumerate(IMAGES, 1):
             figure = f"v-{name}-{index}"
-            assert f'<a href="#{figure}"><img src="{name}/{image}"' in page
+            assert (f'<a href="#{figure}" data-filter="{name}" data-index="{index}">'
+                    f'<img src="{name}/{image}"') in page
             assert figure in figures
 
 
@@ -38,10 +39,24 @@ def test_viewer_is_fixed_css_only_with_empty_state():
     assert 'class="empty"' in page
 
 
-def test_black_theme_without_scripts():
+def test_black_theme_without_external_resources():
     page = render(FILTERS, IMAGES)
-    assert "<script" not in page and "http" not in page
+    assert not re.search(r'(src|href)="(https?:)?//|http', page)
     assert "--bg: #000;" in page and "#0a1730" not in page
+
+
+def test_single_inline_script_with_complete_ordered_data_attributes():
+    page = render(FILTERS, IMAGES)
+    assert len(re.findall(r"<script\b", page)) == 1 and "<script>" in page
+    pairs = re.findall(r'data-filter="([^"]+)" data-index="(\d+)"', page)
+    expected = [(n, str(i)) for n in FILTERS for i in range(1, len(IMAGES) + 1)]
+    assert pairs == expected
+
+
+def test_keyboard_hint_in_viewer():
+    page = render(FILTERS, IMAGES)
+    assert "<kbd>←</kbd> <kbd>→</kbd> imagen · <kbd>↑</kbd> <kbd>↓</kbd> filtro" in page
+    assert "event.preventDefault()" in page and 'behavior: "smooth"' in page
 
 
 def test_single_column_below_1000px():
