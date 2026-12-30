@@ -19,17 +19,34 @@ def test_one_numbered_card_per_filter_in_terminal_order():
     assert names == list(FILTERS)
 
 
-def test_three_linked_images_per_card():
+def test_thumbnails_link_to_their_figure_in_the_viewer():
     page = render(FILTERS, IMAGES)
+    figures = re.findall(r'<figure id="(v-[^"]+)">', page)
+    assert len(figures) == len(FILTERS) * len(IMAGES)
     for name in FILTERS:
-        for image in IMAGES:
-            assert f'<a href="{name}/{image}" target="_blank"><img src="{name}/{image}"' in page
+        for index, image in enumerate(IMAGES, 1):
+            figure = f"v-{name}-{index}"
+            assert f'<a href="#{figure}"><img src="{name}/{image}"' in page
+            assert figure in figures
 
 
-def test_static_navy_page_without_scripts():
+def test_viewer_is_fixed_css_only_with_empty_state():
+    page = render(FILTERS, IMAGES)
+    assert "position: fixed" in page
+    assert ".viewer figure:target { display: flex; }" in page
+    assert ".viewer:has(:target) .empty { display: none; }" in page
+    assert 'class="empty"' in page
+
+
+def test_black_theme_without_scripts():
     page = render(FILTERS, IMAGES)
     assert "<script" not in page and "http" not in page
-    assert "--bg: #0a1730" in page
+    assert "--bg: #000;" in page and "#0a1730" not in page
+
+
+def test_single_column_below_1000px():
+    page = render(FILTERS, IMAGES)
+    assert re.search(r"@media \(max-width: 999px\)\s*\{[^@]*position: static", page)
 
 
 def test_user_text_is_escaped():

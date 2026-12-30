@@ -11,67 +11,115 @@ INDEX_NAME = "index.html"
 
 STYLE = """
 :root {
-  --bg: #0a1730; --card: #12254a; --card-hover: #183160; --line: #24406f;
-  --text: #e8eef9; --muted: #9fb2d4; --accent: #5cc8ff;
+  --bg: #000; --card: #0a0a0a; --line: #262626; --line-hover: #3f3f3f;
+  --text: #ededed; --muted: #a1a1a1; --accent: #fff;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
 }
 * { box-sizing: border-box; }
 body {
   margin: 0; background: var(--bg); color: var(--text);
   font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
 }
-header { padding: 32px 24px 8px; max-width: 1600px; margin: 0 auto; }
-h1 { margin: 0 0 6px; font-size: 26px; font-weight: 650; letter-spacing: .2px; }
+header { padding: 28px 24px 8px; width: 46%; }
+h1 { margin: 0 0 6px; font-size: 24px; font-weight: 600; letter-spacing: -.4px; }
 header p { margin: 0; color: var(--muted); }
-header kbd {
+kbd {
   background: var(--card); border: 1px solid var(--line); border-radius: 6px;
-  padding: 1px 7px; color: var(--accent); font: 600 13px ui-monospace, monospace;
+  padding: 1px 7px; color: var(--text); font: 500 12px var(--mono);
 }
-main {
-  display: grid; gap: 20px; padding: 24px; max-width: 1600px; margin: 0 auto;
-  grid-template-columns: repeat(auto-fill, minmax(440px, 1fr));
-}
+.layout { padding: 16px 24px 24px; }
+.list { display: grid; gap: 14px; width: 46%; }
 article {
-  background: var(--card); border: 1px solid var(--line); border-radius: 14px;
-  padding: 16px; transition: background .15s, transform .15s;
+  background: var(--card); border: 1px solid var(--line); border-radius: 12px;
+  padding: 14px; transition: border-color .15s;
 }
-article:hover { background: var(--card-hover); transform: translateY(-2px); }
-.title { display: flex; align-items: baseline; gap: 10px; margin-bottom: 4px; }
+article:hover { border-color: var(--line-hover); }
+.title { display: flex; align-items: center; gap: 10px; margin-bottom: 4px; }
 .num {
-  flex: none; min-width: 30px; height: 30px; display: grid; place-items: center;
-  border-radius: 8px; background: var(--accent); color: var(--bg); font-weight: 700;
+  flex: none; min-width: 28px; padding: 0 8px; height: 24px; display: grid;
+  place-items: center; border-radius: 999px; border: 1px solid var(--line-hover);
+  font: 500 12px var(--mono); color: var(--text);
 }
-h2 { margin: 0; font-size: 18px; font-weight: 600; }
-.desc { margin: 0 0 12px; color: var(--muted); font-size: 14px; min-height: 2.6em; }
-.frames { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; align-items: start; }
-.frames a { display: block; border-radius: 8px; overflow: hidden; background: #000; }
-.frames img { display: block; width: 100%; height: auto; transition: opacity .15s; }
-.frames a:hover img { opacity: .85; }
-footer { text-align: center; color: var(--muted); padding: 8px 24px 32px; font-size: 13px; }
+h2 { margin: 0; font-size: 16px; font-weight: 600; }
+.desc { margin: 0 0 12px; color: var(--muted); font-size: 13px; }
+.frames { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.frames a {
+  display: block; border-radius: 8px; overflow: hidden; background: #111;
+  border: 1px solid var(--line); transition: border-color .15s;
+}
+.frames a:hover { border-color: #777; }
+.frames img { display: block; width: 100%; height: auto; }
+.viewer {
+  position: fixed; top: 24px; right: 24px; bottom: 24px; width: calc(54% - 48px);
+  background: var(--card); border: 1px solid var(--line); border-radius: 12px;
+  padding: 16px; display: flex; flex-direction: column; overflow: hidden;
+}
+.viewer figure { display: none; margin: 0; min-height: 0; flex: 1; flex-direction: column; }
+.viewer figure:target { display: flex; }
+.viewer figcaption { margin-bottom: 12px; font: 500 14px var(--mono); }
+.viewer figcaption span { color: var(--muted); }
+.viewer img {
+  flex: 1; min-height: 0; width: 100%; object-fit: contain; border-radius: 8px;
+  background: #000;
+}
+.viewer .empty {
+  flex: 1; display: grid; place-items: center; text-align: center;
+  color: var(--muted); border: 1px dashed var(--line-hover); border-radius: 8px;
+}
+.viewer:has(:target) .empty { display: none; }
+footer { color: var(--muted); padding: 8px 24px 32px; font-size: 13px; width: 46%; }
+@media (max-width: 999px) {
+  .list, header, footer { width: auto; }
+  .viewer {
+    position: static; width: auto; margin-top: 14px; min-height: 60vh;
+  }
+  .viewer img { flex: none; height: auto; max-height: 80vh; }
+}
 """
 
 
+def _active_rules(filters: Mapping[str, Grade], image_names: Sequence[str]) -> str:
+    """Highlight the thumbnail whose figure is the current `:target`."""
+    ids = [_figure_id(name, index) for name in filters for index in range(1, len(image_names) + 1)]
+    return "\n".join(
+        f'body:has(#{i}:target) .frames a[href="#{i}"] {{ border-color: #fff; }}'
+        for i in ids)
+
+
+def _figure_id(name: str, index: int) -> str:
+    return f"v-{name}-{index}"
+
+
 def render(filters: Mapping[str, Grade], image_names: Sequence[str]) -> str:
-    """Full HTML document: one numbered card per filter, in the terminal's order."""
+    """Full HTML document: a list of numbered cards plus a CSS-only (`:target`) viewer."""
     cards = "\n".join(_card(number, name, grade.description, image_names)
                       for number, (name, grade) in enumerate(filters.items(), 1))
+    figures = "\n".join(_figure(number, name, image_names)
+                        for number, name in enumerate(filters, 1))
     return f"""<!DOCTYPE html>
 <html lang="es">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Vistas previas de filtros · enhance</title>
-<style>{STYLE}</style>
+<style>{STYLE}{_active_rules(filters, image_names)}</style>
 </head>
 <body>
 <header>
   <h1>Vistas previas de filtros</h1>
   <p>Compara los {len(filters)} filtros y escribe su <kbd>número</kbd> o nombre
   en la terminal. <kbd>Enter</kbd> sin nada elige <strong>normal</strong>.
-  Haz clic en una imagen para verla en grande.</p>
+  Haz clic en una imagen para verla en grande a la derecha.</p>
 </header>
-<main>
+<div class="layout">
+<main class="list">
 {cards}
 </main>
+<aside class="viewer">
+<div class="empty"><p>Haz clic en una imagen<br>para verla aquí en grande.</p></div>
+{figures}
+</aside>
+</div>
 <footer>Generado por enhance · las imágenes se crean sobre el video original,
 sin la mejora con IA</footer>
 </body>
@@ -82,7 +130,7 @@ sin la mejora con IA</footer>
 def _card(number: int, name: str, description: str, image_names: Sequence[str]) -> str:
     folder = escape(name, quote=True)
     frames = "\n".join(
-        f'      <a href="{folder}/{escape(image, quote=True)}" target="_blank">'
+        f'      <a href="#{escape(_figure_id(name, index), quote=True)}">'
         f'<img src="{folder}/{escape(image, quote=True)}" '
         f'alt="{folder} · cuadro {index}"></a>'
         for index, image in enumerate(image_names, 1))
@@ -93,6 +141,16 @@ def _card(number: int, name: str, description: str, image_names: Sequence[str]) 
 {frames}
     </div>
   </article>"""
+
+
+def _figure(number: int, name: str, image_names: Sequence[str]) -> str:
+    folder = escape(name, quote=True)
+    return "\n".join(
+        f'<figure id="{escape(_figure_id(name, index), quote=True)}">'
+        f'<figcaption>{number} · {escape(name)} <span>· cuadro {index}</span></figcaption>'
+        f'<img src="{folder}/{escape(image, quote=True)}" alt="{folder} · cuadro {index}">'
+        f'</figure>'
+        for index, image in enumerate(image_names, 1))
 
 
 def write_index(folder: Path, filters: Mapping[str, Grade], image_names: Sequence[str]) -> Path:

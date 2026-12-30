@@ -1,0 +1,7 @@
+# Tasks
+
+## 1. Visor y tema
+
+- [x] 1.1 Reestructurar el HTML de `enhancer/preview_html.py`: contenedor de dos columnas, lista a la izquierda (una tarjeta por fila con 3 imágenes en una fila) y visor fijo a la derecha. Las miniaturas enlazan a `#v-<filtro>-<n>`. El visor contiene una figura por imagen (con número y nombre del filtro), visible solo con `:target`, más un estado vacío visible cuando no hay `:target`. Visor con `position: fixed`, para que el salto al ancla no desplace la lista. Sin JavaScript. Verifica: `tests/test_preview_html.py` actualizado (42 figuras con id `v-…`, las miniaturas enlazan a su figura, regla `:target`, estado vacío, sin `<script>`, escapado intacto).
+- [x] 1.2 Tema negro tipo Next.js: `#000` de fondo, tarjetas `#0a0a0a` con borde `#262626`/`#333`, texto `#ededed`, secundario `#a1a1a1`, radios de 8–12 px, número del filtro en una pastilla monoespaciada, hover sutil (borde más claro) y la miniatura activa resaltada. Media query: debajo de 1000 px, una sola columna con el visor debajo. Verifica: test del fondo `#000` y de la media query; capturas con Firefox headless de `file:///…/index.html` y de `file:///…/index.html#v-invierno-2` a 1500 px, y a 900 px (`/tmp/claude-1000/enh-html/shot-empty.png`, `shot-open.png` y `shot-900.png`) revisadas a ojo.
+- [x] 1.3 Actualizar la frase del README sobre `filtros/index.html` (clic en una imagen para verla grande a la derecha). Integración: `uv run pytest -q` y `uv run ruff check .` sin fallos.
