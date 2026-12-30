@@ -1,0 +1,222 @@
+import os
+import shutil
+import threading
+
+import pytest
+from rich.console import Console
+
+from enhancer import runner
+from enhancer.options import Options
+from enhancer.runner import EtaEstimator, run_batch
+from tests.conftest import needs_ffmpeg
+from tests.fakes import FakeStage, NullUI
+
+pytestmark = needs_ffmpeg
+
+
+@pytest.fixture
+def tree(tmp_path, video_progressive, image_png):
+    """in/: a.mp4, b.mp4, c.mp4 (older mtime) and foto.png."""
+    src = tmp_path / "in"
+    src.mkdir()
+    for name in ("a.mp4", "b.mp4", "c.mp4"):
+        shutil.copyfile(video_progressive, src / name)
+    shutil.copyfile(image_png, src / "foto.png")
+    os.utime(src / "a.mp4", (1_000_000_000, 1_000_000_000))
+    return src
+
+
+def go(tree, tmp_path, stage, options=None, cancel=None):
+    screen = NullUI()
+    summary = run_batch(tree, tmp_path / "out", options or Options(), chain=[stage],
+                        screen=screen, console=Console(file=open(os.devnull, "w")),
+                        cancel=cancel)
+    return summary, screen
+
+
+def out(tmp_path):
+    return tmp_path / "out" / "enhanced"
+
+
+def test_processes_all_with_atomic_output_and_mtime(tree, tmp_path):
+    summary, _ = go(tree, tmp_path, FakeStage())
+    assert (summary.done, summary.skipped, summary.failed) == (4, 0, 0)
+    assert sorted(p.name for p in out(tmp_path).glob("*.mp4")) == ["a.mp4", "b.mp4", "c.mp4"]
+    assert not list(out(tmp_path).rglob("*.part*"))
+    assert (out(tmp_path) / "a.mp4").stat().st_mtime == pytest.approx(1_000_000_000)
+
+
+def test_input_is_never_modified(tree, tmp_path):
+    before = {p.name: p.read_bytes() for p in tree.iterdir()}
+    go(tree, tmp_path, FakeStage())
+    assert {p.name: p.read_bytes() for p in tree.iterdir()} == before
+
+
+def test_second_run_does_not_reprocess(tree, tmp_path):
+    go(tree, tmp_path, FakeStage())
+    stage = FakeStage()
+    summary, _ = go(tree, tmp_path, stage)
+    assert stage.processed == []
+    assert summary.done == 0 and summary.skipped == 4
+
+
+def test_deleted_output_is_reprocessed(tree, tmp_path):
+    go(tree, tmp_path, FakeStage())
+    (out(tmp_path) / "b.mp4").unlink()
+    stage = FakeStage()
+    go(tree, tmp_path, stage)
+    assert stage.processed == ["b.mp4"]
+
+
+def test_changing_options_reprocesses_everything(tree, tmp_path):
+    go(tree, tmp_path, FakeStage())
+    stage = FakeStage()
+    go(tree, tmp_path, stage, Options(crf=22))
+    assert len(stage.processed) == 4
+
+
+def test_two_stage_chain_feeds_output_into_next(tree, tmp_path):
+    first, second = FakeStage("one"), FakeStage("two")
+    run_batch(tree / "a.mp4", tmp_path / "out", Options(), chain=[first, second],
+              screen=NullUI(), console=Console(file=open(os.devnull, "w")))
+    assert first.sources == [tree / "a.mp4"]
+    assert second.sources[0].name.startswith("inter_0")
+    assert (out(tmp_path) / "a.mp4").exists()
+    assert not list((tmp_path / "out" / ".enhance").rglob("inter_*"))  # work dir cleaned
+
+
+def test_stage_that_skips_photos_leaves_them_skipped_with_reason(tree, tmp_path):
+    summary, screen = go(tree, tmp_path, FakeStage(skip_images=True))
+    assert summary.done == 3 and summary.skipped == 1
+    assert ("finish", "foto.png", "skipped", "las fotos solo se mejoran con --mode ai") \
+        in screen.events
+    assert not (out(tmp_path) / "foto.png").exists()
+
+
+def test_skipped_stage_passes_file_to_the_next(tree, tmp_path):
+    skipper, worker = FakeStage("one", skip_images=True), FakeStage("two")
+    run_batch(tree / "foto.png", tmp_path / "out", Options(), chain=[skipper, worker],
+              screen=NullUI(), console=Console(file=open(os.devnull, "w")))
+    assert skipper.sources == [] and worker.sources == [tree / "foto.png"]
+    assert (out(tmp_path) / "foto.png").exists()
+
+
+def test_failure_is_isolated_and_reported(tree, tmp_path):
+    summary, _ = go(tree, tmp_path, FakeStage(fail_on=("b.mp4",)))
+    assert (summary.done, summary.failed) == (3, 1)
+    assert (out(tmp_path) / "a.mp4").exists() and (out(tmp_path) / "c.mp4").exists()
+    assert not (out(tmp_path) / "b.mp4").exists()
+    failed = (out(tmp_path) / "failed.md").read_text()
+    assert "b.mp4" in failed and "fallo simulado" in failed
+    log = (out(tmp_path) / "enhance.log").read_text().splitlines()
+    assert len(log) == 4 and "160x120 -> 160x120" in log[0]
+
+
+def test_failed_files_are_retried_and_failed_md_disappears(tree, tmp_path):
+    go(tree, tmp_path, FakeStage(fail_on=("b.mp4",)))
+    stage = FakeStage()
+    summary, _ = go(tree, tmp_path, stage)
+    assert stage.processed == ["b.mp4"] and summary.failed == 0
+    assert not (out(tmp_path) / "failed.md").exists()
+
+
+def test_clean_run_has_no_failed_md(tree, tmp_path):
+    go(tree, tmp_path, FakeStage())
+    assert not (out(tmp_path) / "failed.md").exists()
+    assert (out(tmp_path) / "enhance.log").exists()
+
+
+def test_corrupt_video_fails_and_batch_continues(tree, tmp_path, corrupt_video):
+    shutil.copyfile(corrupt_video, tree / "bad.mp4")
+    summary, _ = go(tree, tmp_path, FakeStage())
+    assert (summary.done, summary.failed) == (4, 1)
+    assert "bad.mp4" in (out(tmp_path) / "failed.md").read_text()
+
+
+def test_missing_tool_aborts_without_marking_failed(tree, tmp_path, monkeypatch):
+    from enhancer import tools
+
+    def no_ffmpeg(name):
+        raise tools.ToolMissing("falta ffmpeg")
+
+    monkeypatch.setattr(runner.tools, "find", no_ffmpeg)
+    with pytest.raises(tools.ToolMissing):
+        go(tree, tmp_path, FakeStage())
+    assert not (tmp_path / "out" / ".enhance" / "journal.json").exists()
+
+
+def test_cancel_midway_leaves_pending_then_resume_completes(tree, tmp_path):
+    cancel = threading.Event()
+    summary, screen = go(tree, tmp_path, FakeStage(cancel_on=("b.mp4",)), cancel=cancel)
+    assert summary.cancelled and summary.done == 1
+    assert not list(out(tmp_path).rglob("*.part*"))
+    assert not (out(tmp_path) / "b.mp4").exists()
+    stage = FakeStage()
+    summary, _ = go(tree, tmp_path, stage)
+    assert not summary.cancelled
+    assert stage.processed == ["b.mp4", "c.mp4"] + (["foto.png"])
+
+
+def test_orphan_part_files_are_removed_at_start(tree, tmp_path):
+    out(tmp_path).mkdir(parents=True)
+    orphan = out(tmp_path) / "a.part.mp4"
+    orphan.write_bytes(b"junk")
+    go(tree, tmp_path, FakeStage())
+    assert not orphan.exists()
+
+
+def test_dry_run_prints_plan_and_writes_nothing(tree, tmp_path):
+    console = Console(record=True, width=120, file=open(os.devnull, "w"))
+    summary = run_batch(tree, tmp_path / "out", Options(dry_run=True),
+                        chain=[FakeStage(skip_images=True)], screen=NullUI(), console=console)
+    text = console.export_text()
+    assert "a.mp4" in text and "160x120" in text and "foto.png" in text
+    assert "las fotos solo se mejoran" in text
+    assert summary.failed == 0 and not (tmp_path / "out").exists()
+
+
+def test_empty_input_reports_nothing_to_do(tmp_path):
+    (tmp_path / "in").mkdir()
+    console = Console(record=True, file=open(os.devnull, "w"))
+    run_batch(tmp_path / "in", tmp_path / "out", Options(), chain=[FakeStage()],
+              screen=NullUI(), console=console)
+    assert "No hay nada que procesar" in console.export_text()
+
+
+def test_progress_events_reach_the_ui_monotonically(tree, tmp_path):
+    _, screen = go(tree, tmp_path, FakeStage())
+    fractions = [e[1] for e in screen.events if e[0] == "progress"]
+    assert fractions and fractions == sorted(fractions) and fractions[-1] <= 1.0
+
+
+class TestEta:
+    def test_defaults_to_weight_then_corrects_by_real_ratio(self):
+        eta = EtaEstimator()
+        assert eta.remaining(100) == 100
+        eta.record(weight=10, seconds=30)          # real time is 3x the estimate
+        assert eta.remaining(100) == pytest.approx(300)
+
+    def test_longer_file_weighs_more(self, tree, tmp_path, video_progressive):
+        items = runner.plan_items(
+            runner.discover(tree, tmp_path / "out", [FakeStage()]),
+            [FakeStage(weight=lambda i: i.width * (i.duration or 1))], Options())
+        weights = {i.job.rel: i.weight for i in items}
+        assert weights["a.mp4"] > weights["foto.png"]
+
+
+def test_sigint_sets_cancel_event_and_restores_handler(tree, tmp_path):
+    import signal
+
+    from enhancer.tools import Cancelled
+
+    class SigintStage(FakeStage):
+        def run(self, src, dst, info, ctx):
+            os.kill(os.getpid(), signal.SIGINT)
+            assert ctx.cancel.wait(2), "SIGINT did not set the cancel event"
+            raise Cancelled()
+
+    before = signal.getsignal(signal.SIGINT)
+    summary, screen = go(tree, tmp_path, SigintStage())
+    assert summary.cancelled and summary.done == 0
+    assert any(e[0] == "notice" for e in screen.events)
+    assert signal.getsignal(signal.SIGINT) is before

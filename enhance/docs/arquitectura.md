@@ -264,6 +264,24 @@ trabajo intermedio se descarta.
 - Se copia el `mtime` del original al resultado.
 - Si el destino ya existe y el diario dice `done` con el mismo fingerprint, se salta.
 
+### Convenciones fijadas al implementar `nucleo-cli`
+
+- **Clase de cada etapa:** `enhancer/stages/<name>.py` define `<Name>Stage` (`CleanStage`,
+  `UpscaleStage`, `InterpolateStage`) con constructor sin argumentos; `build_chain` la importa
+  de forma perezosa. Las opciones llegan por `ctx.options` y por el argumento de `skip_reason`.
+- **`mux_args(audio_source)`** devuelve `-i <original> -map 0:v:0 -map 1:a:0? -map_metadata 1
+  -movflags +faststart`: el video nuevo es la entrada 0 y estos argumentos van después de él.
+- **`MediaInfo.rotation`** son los grados en sentido horario para verlo derecho
+  (`-display_rotation -90` → 90). `width`/`height` son los guardados, sin intercambiar: quien
+  necesite el tamaño visible lo intercambia para 90/270.
+- **Errores en una etapa:** `Cancelled` deja el archivo pendiente; `ToolMissing` aborta la
+  corrida (código 3); cualquier otra excepción marca solo ese archivo como fallido con la primera
+  línea del mensaje, así que los mensajes deben ser una línea clara en español.
+- **Cadena de varias etapas:** el runner vuelve a leer con `probe` cada archivo intermedio, así
+  que la etapa siguiente recibe el `MediaInfo` real.
+- **`Job`** es `Job(src, rel, dst, kind)`; los motivos de salto los calcula el runner tras el
+  `probe`, preguntando a cada etapa con `skip_reason`.
+
 ## Decisiones transversales
 
 - **Binarios precompilados en `vendor/`, no AUR.** La carpeta queda autocontenida y con

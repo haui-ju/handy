@@ -1,0 +1,58 @@
+"""Immutable run options, their validation and the fingerprint used to resume work."""
+from __future__ import annotations
+
+import hashlib
+import json
+from dataclasses import asdict, dataclass
+from typing import Literal
+
+MODES = ("clean", "ai")
+PRESETS = ("light", "medium", "strong")
+SCALES = (2, 3, 4)
+MODELS = ("fast", "quality")
+CRF_RANGE = (0, 51)
+
+
+class OptionsError(ValueError):
+    """Invalid option value; the message is Spanish and ready to show."""
+
+
+@dataclass(frozen=True)
+class Options:
+    mode: Literal["clean", "ai"] = "clean"
+    preset: Literal["light", "medium", "strong"] = "medium"
+    stabilize: bool = False
+    scale: Literal[2, 3, 4] = 2
+    model: Literal["fast", "quality"] = "fast"
+    fps: int | None = None
+    crf: int = 18
+    dry_run: bool = False
+
+    def __post_init__(self) -> None:
+        _check("--mode", self.mode, MODES)
+        _check("--preset", self.preset, PRESETS)
+        _check("--scale", self.scale, SCALES)
+        _check("--model", self.model, MODELS)
+        if not CRF_RANGE[0] <= self.crf <= CRF_RANGE[1]:
+            raise OptionsError(f"--crf debe estar entre {CRF_RANGE[0]} y {CRF_RANGE[1]}.")
+        if self.fps is not None and self.fps < 1:
+            raise OptionsError("--fps debe ser un entero mayor o igual a 1.")
+
+    def fingerprint(self) -> str:
+        """Stable hash of what affects the result (ignores dry_run and options the mode ignores)."""
+        data = asdict(self)
+        del data["dry_run"]
+        for name in _ignored_fields(self.mode):
+            del data[name]
+        blob = json.dumps(data, sort_keys=True)
+        return hashlib.sha256(blob.encode()).hexdigest()[:16]
+
+
+def _ignored_fields(mode: str) -> tuple[str, ...]:
+    return ("preset", "stabilize") if mode == "ai" else ("scale", "model")
+
+
+def _check(flag: str, value: object, allowed: tuple) -> None:
+    if value not in allowed:
+        valid = ", ".join(str(a) for a in allowed)
+        raise OptionsError(f"{flag} debe ser uno de: {valid}.")
