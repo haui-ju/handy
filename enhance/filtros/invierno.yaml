@@ -11,7 +11,7 @@ descripcion: "Brillante, sombras abiertas, frío y con morados realzados."
 # 1. CORRECCION: arreglos técnicos antes de dar estilo (se miden una vez por archivo)
 correccion:
   balance_blancos_auto: true      # true/false: quita el tinte de las luces de interior (corrección fija, máx. ±10 %)
-  niveles_auto: false             # true/false: negros y blancos limpios, mide una vez (no parpadea)
+  niveles_auto: true              # true/false: negros y blancos limpios, mide una vez (no parpadea)
   antiparpadeo: true              # true/false: estabiliza el parpadeo de luces fluorescentes
   quitar_bloques: false           # false | "suave" | "fuerte": suaviza los cuadritos de WhatsApp/Telegram
   tinte_sombras: 0                # -100..100  frío (-) o cálido (+) solo en las sombras

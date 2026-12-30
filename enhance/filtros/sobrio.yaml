@@ -19,8 +19,8 @@ correccion:
 
 # 2. BASICO: panel Básico de Lightroom, de -100 a 100 (exposición en EV)
 basico:
-  exposicion: -0.15               # -3..3 EV  luz global: + más claro, - más oscuro
-  contraste: 15                   # -100..100  + separa claros y oscuros, - aplana
+  exposicion: -0.05               # -3..3 EV  luz global: + más claro, - más oscuro
+  contraste: 22                   # -100..100  + separa claros y oscuros, - aplana
   iluminaciones: -25              # -100..100  - recupera zonas quemadas, + las aviva
   sombras: -10                    # -100..100  + abre las zonas oscuras, - las cierra
   blancos: 0                      # -100..100  + blancos más brillantes, - más suaves
@@ -28,7 +28,7 @@ basico:
   temperatura: -6                 # -100..100  - más frío (azul), + más cálido (amarillo)
   matiz: 0                        # -100..100  - verdoso, + magenta/morado
   textura: 0                      # -100..100  [aproximado] detalle fino (poros, tela): + realza, - suaviza
-  claridad: 10                    # -100..100  contraste de medios tonos: + más "cuerpo", - más suave
+  claridad: 14                    # -100..100  contraste de medios tonos: + más "cuerpo", - más suave
   neblina: 0                      # -100..100  [aproximado] + quita la bruma, - agrega bruma
   intensidad: -10                 # -100..100  satura solo los colores apagados (protege la piel)
   saturacion: -15                 # -100..100  satura todo por igual (-100 = blanco y negro)

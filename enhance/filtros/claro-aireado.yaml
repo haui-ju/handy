@@ -11,7 +11,7 @@ descripcion: "Luminoso y fresco, sombras abiertas, piel sin lavar."
 # 1. CORRECCION: arreglos técnicos antes de dar estilo (se miden una vez por archivo)
 correccion:
   balance_blancos_auto: true      # true/false: quita el tinte de las luces de interior (corrección fija, máx. ±10 %)
-  niveles_auto: false             # true/false: negros y blancos limpios, mide una vez (no parpadea)
+  niveles_auto: true              # true/false: negros y blancos limpios, mide una vez (no parpadea)
   antiparpadeo: false             # true/false: estabiliza el parpadeo de luces fluorescentes
   quitar_bloques: false           # false | "suave" | "fuerte": suaviza los cuadritos de WhatsApp/Telegram
   tinte_sombras: 0                # -100..100  frío (-) o cálido (+) solo en las sombras
@@ -19,12 +19,12 @@ correccion:
 
 # 2. BASICO: panel Básico de Lightroom, de -100 a 100 (exposición en EV)
 basico:
-  exposicion: 0.45                # -3..3 EV  luz global: + más claro, - más oscuro
-  contraste: -10                  # -100..100  + separa claros y oscuros, - aplana
+  exposicion: 0.3                 # -3..3 EV  luz global: + más claro, - más oscuro
+  contraste: 4                    # -100..100  + separa claros y oscuros, - aplana
   iluminaciones: -35              # -100..100  - recupera zonas quemadas, + las aviva
   sombras: 45                     # -100..100  + abre las zonas oscuras, - las cierra
   blancos: 20                     # -100..100  + blancos más brillantes, - más suaves
-  negros: 15                      # -100..100  + levanta el negro (mate), - negros más profundos
+  negros: 3                       # -100..100  + levanta el negro (mate), - negros más profundos
   temperatura: 3                  # -100..100  - más frío (azul), + más cálido (amarillo)
   matiz: 0                        # -100..100  - verdoso, + magenta/morado
   textura: 0                      # -100..100  [aproximado] detalle fino (poros, tela): + realza, - suaviza

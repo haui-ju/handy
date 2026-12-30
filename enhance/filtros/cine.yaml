@@ -14,17 +14,17 @@ correccion:
   niveles_auto: true              # true/false: negros y blancos limpios, mide una vez (no parpadea)
   antiparpadeo: false             # true/false: estabiliza el parpadeo de luces fluorescentes
   quitar_bloques: false           # false | "suave" | "fuerte": suaviza los cuadritos de WhatsApp/Telegram
-  tinte_sombras: 0                # -100..100  frío (-) o cálido (+) solo en las sombras
-  tinte_luces: 0                  # -100..100  frío (-) o cálido (+) solo en las luces
+  tinte_sombras: -18              # -100..100  frío (-) o cálido (+) solo en las sombras
+  tinte_luces: 20                 # -100..100  frío (-) o cálido (+) solo en las luces
 
 # 2. BASICO: panel Básico de Lightroom, de -100 a 100 (exposición en EV)
 basico:
   exposicion: 0                   # -3..3 EV  luz global: + más claro, - más oscuro
-  contraste: 15                   # -100..100  + separa claros y oscuros, - aplana
+  contraste: 22                   # -100..100  + separa claros y oscuros, - aplana
   iluminaciones: -20              # -100..100  - recupera zonas quemadas, + las aviva
   sombras: 8                      # -100..100  + abre las zonas oscuras, - las cierra
   blancos: 0                      # -100..100  + blancos más brillantes, - más suaves
-  negros: -12                     # -100..100  + levanta el negro (mate), - negros más profundos
+  negros: -15                     # -100..100  + levanta el negro (mate), - negros más profundos
   temperatura: 0                  # -100..100  - más frío (azul), + más cálido (amarillo)
   matiz: 0                        # -100..100  - verdoso, + magenta/morado
   textura: 0                      # -100..100  [aproximado] detalle fino (poros, tela): + realza, - suaviza
@@ -81,14 +81,14 @@ mezcla_colores:
 #    Regla de piel: saturacion de las sombras ≤ 20.
 gradacion_color:
   sombras:  # zonas oscuras
-    tono: 195                     # 0..360  color del tinte en grados
-    saturacion: 18                # 0..100  fuerza del tinte (0 = sin tinte)
+    tono: 200                     # 0..360  color del tinte en grados
+    saturacion: 20                # 0..100  fuerza del tinte (0 = sin tinte)
   medios:  # tonos medios (incluye la piel: poco)
     tono: 0                       # 0..360  color del tinte en grados
     saturacion: 0                 # 0..100  fuerza del tinte (0 = sin tinte)
   luces:  # zonas claras
     tono: 40                      # 0..360  color del tinte en grados
-    saturacion: 14                # 0..100  fuerza del tinte (0 = sin tinte)
+    saturacion: 24                # 0..100  fuerza del tinte (0 = sin tinte)
 
 # 6. LUT: tabla de color profesional (.cube o HaldCLUT .png)
 lut:

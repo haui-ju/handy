@@ -11,21 +11,21 @@ descripcion: "Estilo Kodak Portra: piel cálida y suave, negros levantados, gran
 # 1. CORRECCION: arreglos técnicos antes de dar estilo (se miden una vez por archivo)
 correccion:
   balance_blancos_auto: true      # true/false: quita el tinte de las luces de interior (corrección fija, máx. ±10 %)
-  niveles_auto: false             # true/false: negros y blancos limpios, mide una vez (no parpadea)
+  niveles_auto: true              # true/false: negros y blancos limpios, mide una vez (no parpadea)
   antiparpadeo: false             # true/false: estabiliza el parpadeo de luces fluorescentes
   quitar_bloques: false           # false | "suave" | "fuerte": suaviza los cuadritos de WhatsApp/Telegram
   tinte_sombras: 0                # -100..100  frío (-) o cálido (+) solo en las sombras
-  tinte_luces: 0                  # -100..100  frío (-) o cálido (+) solo en las luces
+  tinte_luces: 12                 # -100..100  frío (-) o cálido (+) solo en las luces
 
 # 2. BASICO: panel Básico de Lightroom, de -100 a 100 (exposición en EV)
 basico:
   exposicion: 0.15                # -3..3 EV  luz global: + más claro, - más oscuro
-  contraste: -8                   # -100..100  + separa claros y oscuros, - aplana
+  contraste: 6                    # -100..100  + separa claros y oscuros, - aplana
   iluminaciones: -25              # -100..100  - recupera zonas quemadas, + las aviva
   sombras: 25                     # -100..100  + abre las zonas oscuras, - las cierra
   blancos: -10                    # -100..100  + blancos más brillantes, - más suaves
-  negros: 15                      # -100..100  + levanta el negro (mate), - negros más profundos
-  temperatura: 12                 # -100..100  - más frío (azul), + más cálido (amarillo)
+  negros: 6                       # -100..100  + levanta el negro (mate), - negros más profundos
+  temperatura: 26                 # -100..100  - más frío (azul), + más cálido (amarillo)
   matiz: 4                        # -100..100  - verdoso, + magenta/morado
   textura: 0                      # -100..100  [aproximado] detalle fino (poros, tela): + realza, - suaviza
   claridad: -5                    # -100..100  contraste de medios tonos: + más "cuerpo", - más suave
@@ -88,7 +88,7 @@ gradacion_color:
     saturacion: 0                 # 0..100  fuerza del tinte (0 = sin tinte)
   luces:  # zonas claras
     tono: 45                      # 0..360  color del tinte en grados
-    saturacion: 12                # 0..100  fuerza del tinte (0 = sin tinte)
+    saturacion: 18                # 0..100  fuerza del tinte (0 = sin tinte)
 
 # 6. LUT: tabla de color profesional (.cube o HaldCLUT .png)
 lut:
