@@ -1,6 +1,7 @@
 """HTTP server of the filter editor: static UI, JSON API and JPEG previews (127.0.0.1 only)."""
 from __future__ import annotations
 
+import base64
 import dataclasses
 import json
 import mimetypes
@@ -9,6 +10,7 @@ import shutil
 import tempfile
 import threading
 import webbrowser
+from concurrent.futures import ThreadPoolExecutor
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -19,7 +21,15 @@ from rich.console import Console
 
 from enhancer import tools
 from enhancer.editor import values
-from enhancer.editor.render import Clip, FrameInfo, RenderCancelled, Workspace
+from enhancer.editor.render import (
+    THUMB_MAX,
+    THUMB_MIN,
+    THUMB_SIZE,
+    Clip,
+    FrameInfo,
+    RenderCancelled,
+    Workspace,
+)
 from enhancer.grading import DEFAULT_LUT_DIRS, FILTERS_DIR, load_filters
 from enhancer.grading.schema import schema_description
 from enhancer.grading.yaml_writer import dump, to_values
@@ -33,6 +43,8 @@ RESERVED_NAMES = frozenset({"normal"})
 MAX_JSON_BYTES = 1_000_000
 CHUNK = 1 << 20
 LUT_SUFFIXES = (".cube", ".png")
+MAX_THUMB_VARIANTS = 48
+THUMB_WORKERS = 4
 
 
 class ApiError(Exception):
@@ -143,6 +155,36 @@ class EditorApp:
             return self.workspace.clip(None, start, threading.Event())
         grade = values.to_grade("editor", "", payload.get("values") or {})
         return self.workspace.clip(grade, start, self.clip_slot.begin())
+
+    def thumbs(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """One small JPEG (data URI) of the current frame per variant of the base values."""
+        base = payload.get("values") or {}
+        variants = payload.get("variants")
+        if not isinstance(variants, list) or not variants:
+            raise ApiError(HTTPStatus.BAD_REQUEST, "Pide al menos una variante.")
+        if len(variants) > MAX_THUMB_VARIANTS:
+            raise ApiError(HTTPStatus.BAD_REQUEST,
+                           f"Demasiadas variantes (máximo {MAX_THUMB_VARIANTS}).")
+        if self.workspace.frame is None:
+            raise ApiError(HTTPStatus.BAD_REQUEST, "No hay ninguna imagen o video cargado.")
+        try:
+            size = int(payload.get("size") or THUMB_SIZE)
+        except (TypeError, ValueError) as exc:
+            raise ApiError(HTTPStatus.BAD_REQUEST, "El tamaño no es un número.") from exc
+        jobs: dict[str, Any] = {}
+        for index, variant in enumerate(variants):
+            if not isinstance(variant, dict):
+                raise ApiError(HTTPStatus.BAD_REQUEST, "Cada variante debe ser un objeto.")
+            ident = str(variant.get("id", index))
+            jobs[ident] = values.to_grade("editor", "", values.apply_set(base, variant.get("set")))
+        with ThreadPoolExecutor(THUMB_WORKERS) as pool:
+            done = {ident: pool.submit(self.workspace.thumb, grade, size)
+                    for ident, grade in jobs.items()}
+            data = {ident: future.result()[0] for ident, future in done.items()}
+        used = max(THUMB_MIN, min(size, THUMB_MAX))
+        return {"size": used, "thumbs": {
+            ident: "data:image/jpeg;base64," + base64.b64encode(jpeg).decode()
+            for ident, jpeg in data.items()}}
 
     @staticmethod
     def _grade(name: str, payload: dict[str, Any]) -> Any:
@@ -255,6 +297,8 @@ class Handler(BaseHTTPRequestHandler):
             data, seconds = app.render(self._payload())
             self._send(HTTPStatus.OK, data, "image/jpeg",
                        {"X-Render-Ms": str(round(seconds * 1000))})
+        elif parsed.path == "/api/thumbs":
+            self._json(app.thumbs(self._payload()))
         elif parsed.path == "/api/clip":
             clip = app.clip(self._payload())
             self._send(HTTPStatus.OK, clip.path.read_bytes(), "video/mp4",

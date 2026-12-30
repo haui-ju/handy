@@ -33,6 +33,36 @@ arrastrar el archivo al navegador.
   y el cursor salta al nuevo inicio. Cambiar un control lo deja desactualizado; se regenera con ▶.
 - ⏮ / ⏭ o ← / → (con la vista previa enfocada): un cuadro. En fotos no hay controles de reproducción.
 
+## Curvas
+
+La sección "Curva" es un gráfico SVG (`curveView` en `app.js`): pestañas Maestra/R/G/B, clic agrega un
+punto, arrastrar mueve (extremos x=0 y x=1 solo en vertical), doble clic o Supr quita, flechas
+mueven (Shift = paso grande), "Restablecer" por canal. La curva se dibuja con pchip (Fritsch-Carlson,
+como `interp=pchip` de ffmpeg) y el histograma sale del `<img>` del original en un canvas. El texto
+`x/y x/y` (0 a 1, x creciente) queda debajo, editable y sincronizado; el valor guardado en el YAML es
+ese mismo texto.
+
+## Miniaturas: `POST /api/thumbs` (reutilizable)
+
+Genérico para cualquier selector visual (curvas, filtros, LUTs, opciones): variantes de los valores
+actuales renderizadas sobre el cuadro cargado, con el mismo motor que la vista previa (ruta CPU).
+
+```jsonc
+// petición
+{ "values": { /* valores base del editor */ },
+  "variants": [ { "id": "a", "set": { "curva.maestra": "0/0 0.25/0.18 0.75/0.82 1/1" } } ],
+  "size": 140 }          // alto en px, se limita a 48-320; opcional
+// respuesta 200
+{ "size": 140, "thumbs": { "a": "data:image/jpeg;base64,..." } }
+```
+
+- `set` aplica rutas `seccion.campo` sobre `values` (sin `set`, la variante es el base). Hasta 48
+  variantes por petición; se renderizan en paralelo (4 a la vez).
+- Caché en memoria por (cuadro, valores, tamaño): al cambiar de cuadro las claves cambian solas.
+- Errores: 400 sin cuadro cargado, sin variantes o con tamaño no numérico; 422 con valor inválido
+  (mensaje en español).
+- Cliente: `fetchThumbs(sets, size, base = state.values)` en `app.js` devuelve `{ id: dataURI }`.
+
 La vista previa la renderiza el servidor (`enhancer/editor/server.py`) con el mismo motor ffmpeg que
 procesa los videos, así que lo que ves es lo que obtienes. Los filtros guardados van a
 `enhance/filtros/<nombre>.yaml`.

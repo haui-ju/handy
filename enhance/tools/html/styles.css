@@ -273,13 +273,33 @@ kbd { font: 10px var(--mono); color: var(--faint); border: 1px solid var(--borde
 .zone-head .muted { font-size: 12px; flex: 1; }
 .swatch { width: 22px; height: 22px; border-radius: 6px; border: 1px solid var(--border-strong); background: var(--sw, #000); }
 
-.curve-input { width: 100%; height: 30px; padding: 0 8px; background: var(--bg); border: 1px solid var(--border); border-radius: 6px; color: var(--text); font: 12px var(--mono); margin-top: 4px; }
+.curve-input { width: 100%; height: 26px; padding: 0 8px; background: var(--bg); border: 1px solid var(--border); border-radius: 6px; color: var(--muted); font: 11px var(--mono); }
 .curve-input:hover { border-color: var(--border-strong); }
-.curve-input:focus { outline: none; border-color: var(--text); box-shadow: 0 0 0 3px rgba(255,255,255,.08); }
+.curve-input:focus { outline: none; border-color: var(--text); color: var(--text); box-shadow: 0 0 0 3px rgba(255,255,255,.08); }
 .curve-input.bad { border-color: var(--danger); }
-.presets { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 10px; }
-.preset { height: 24px; padding: 0 9px; border: 1px solid var(--border); background: var(--bg); color: var(--muted); border-radius: 999px; font-size: 12px; }
-.preset:hover { color: var(--text); border-color: var(--border-strong); }
+.curve-box { background: var(--bg); border: 1px solid var(--border); border-radius: 10px; padding: 6px; }
+.curve-graph { display: block; width: 100%; height: auto; max-width: 320px; stroke-width: 1; margin: 0 auto; aspect-ratio: 1; touch-action: none; cursor: crosshair; user-select: none; -webkit-user-select: none; border-radius: 6px; }
+.curve-graph:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.curve-grid line { stroke: #232323; stroke-width: 1; }
+.curve-hist { fill: rgba(255,255,255,.09); stroke: none; }
+.curve-diag { stroke: #4a4a4a; stroke-width: 1; stroke-dasharray: 4 4; }
+.curve-diag.hide { opacity: .45; }
+.curve-line { stroke-width: 2.4; stroke-linejoin: round; stroke-linecap: round; pointer-events: none; }
+.curve-line.faint { opacity: .28; stroke-width: 1.6; }
+.curve-pt { cursor: grab; outline: none; }
+.curve-pt .hit { fill: transparent; }
+.curve-pt .dot { stroke-width: 2; }
+.curve-pt:focus-visible .hit, .curve-pt.sel .hit { fill: rgba(82,168,255,.14); stroke: var(--focus); stroke-width: 1; }
+.curve-bar { display: flex; align-items: center; gap: 8px; margin: 8px 0 0; min-height: 28px; }
+.curve-readout { flex: 1; font-size: 11px; }
+.curve-text { display: flex; align-items: center; gap: 8px; margin-top: 6px; }
+.curve-text-label { font-size: 11px; color: var(--faint); }
+.preset-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin: 2px 0 12px; }
+.preset-thumb { display: flex; flex-direction: column; gap: 4px; padding: 3px; border: 1px solid var(--border); background: var(--bg); color: var(--muted); border-radius: 8px; font-size: 11px; line-height: 1.2; text-align: center; min-width: 0; }
+.preset-thumb img { width: 100%; height: auto; aspect-ratio: 16 / 9; object-fit: cover; border-radius: 5px; background: var(--surface-3); display: block; }
+.preset-thumb span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0 2px 2px; }
+.preset-thumb:hover { color: var(--text); border-color: var(--border-strong); }
+.preset-thumb:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
 
 /* tooltip */
 .tooltip { position: fixed; z-index: 200; width: 272px; padding: 10px 12px; background: #1c1c1c; border: 1px solid var(--border-strong); border-radius: 8px; box-shadow: 0 12px 32px rgba(0,0,0,.7); pointer-events: none; font-size: 12px; line-height: 1.45; animation: pop .12s ease-out; }

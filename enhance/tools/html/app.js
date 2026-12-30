@@ -354,32 +354,311 @@ function lutRow(field, path) {
   return row;
 }
 
+// ------------------------------------------------------------------ curva (editor gráfico)
 const CURVE_PRESETS = [["Fílmica suave", "0/0.03 0.25/0.22 0.75/0.78 1/0.97"],
   ["Contraste en S", "0/0 0.25/0.18 0.75/0.82 1/1"], ["Levantar negros", "0/0.06 1/1"], ["Quitar", ""]];
 const CURVE_RE = /^\s*(\d*\.?\d+\/\d*\.?\d+)(\s+\d*\.?\d+\/\d*\.?\d+)*\s*$/;
-function curveRow(field, path) {
-  const input = el("input", { type: "text", class: "curve-input", placeholder: "0/0 0.5/0.55 1/1", spellcheck: "false",
-    "aria-label": `Curva ${field.label}` });
-  const row = el("div", { class: "row" }, el("div", { class: "row-head" }, el("span", { class: "row-label" }, field.label)), input);
-  const apply = (v, emit) => {
-    input.value = v; modMark(row, path, field);
-    const bad = v.trim() !== "" && !CURVE_RE.test(v);
-    input.classList.toggle("bad", bad);
-    if (emit && !bad) onValue(path, v.trim());
+const CURVE_CHANNELS = [["maestra", "Maestra", "#ededed"], ["rojo", "R", "#ef4444"],
+  ["verde", "G", "#22c55e"], ["azul", "B", "#3b82f6"]];
+const CURVE_SIZE = 256, CURVE_PAD = 14, MIN_GAP = 0.01, HIT_RADIUS = 11;
+
+/** "x/y x/y" -> [[x, y], ...] (null if it is not a valid curve; [] when empty). */
+function parsePoints(text) {
+  const t = (text || "").trim();
+  if (!t) return [];
+  if (!CURVE_RE.test(t)) return null;
+  const pts = t.split(/\s+/).map((p) => p.split("/").map(Number));
+  for (let i = 0; i < pts.length; i++) {
+    const [x, y] = pts[i];
+    if (!(x >= 0 && x <= 1 && y >= 0 && y <= 1) || (i && x <= pts[i - 1][0])) return null;
+  }
+  return pts;
+}
+const formatPoints = (pts) => pts.map(([x, y]) => `${fmt(x)}/${fmt(y)}`).join(" ");
+
+/** Monotone cubic (pchip, Fritsch-Carlson) like ffmpeg's `interp=pchip`; flat outside the points. */
+function pchipFn(pts) {
+  const n = pts.length;
+  if (n === 0) return (x) => x;
+  if (n === 1) return () => pts[0][1];
+  const h = [], d = [];
+  for (let i = 0; i < n - 1; i++) { h.push(pts[i + 1][0] - pts[i][0]); d.push((pts[i + 1][1] - pts[i][1]) / h[i]); }
+  const m = new Array(n).fill(0);
+  if (n === 2) m[0] = m[1] = d[0];
+  else {
+    for (let i = 1; i < n - 1; i++) {
+      if (d[i - 1] * d[i] > 0) {
+        const w1 = 2 * h[i] + h[i - 1], w2 = h[i] + 2 * h[i - 1];
+        m[i] = (w1 + w2) / (w1 / d[i - 1] + w2 / d[i]);
+      }
+    }
+    const edge = (h0, h1, d0, d1) => {
+      let v = ((2 * h0 + h1) * d0 - h0 * d1) / (h0 + h1);
+      if (Math.sign(v) !== Math.sign(d0)) v = 0;
+      else if (Math.sign(d0) !== Math.sign(d1) && Math.abs(v) > 3 * Math.abs(d0)) v = 3 * d0;
+      return v;
+    };
+    m[0] = edge(h[0], h[1], d[0], d[1]);
+    m[n - 1] = edge(h[n - 2], h[n - 3], d[n - 2], d[n - 3]);
+  }
+  return (x) => {
+    if (x <= pts[0][0]) return pts[0][1];
+    if (x >= pts[n - 1][0]) return pts[n - 1][1];
+    let i = 0; while (x > pts[i + 1][0]) i++;
+    const t = (x - pts[i][0]) / h[i], t2 = t * t, t3 = t2 * t;
+    const y = (2 * t3 - 3 * t2 + 1) * pts[i][1] + (t3 - 2 * t2 + t) * h[i] * m[i]
+      + (-2 * t3 + 3 * t2) * pts[i + 1][1] + (t3 - t2) * h[i] * m[i + 1];
+    return clamp(y, 0, 1);
   };
-  input.addEventListener("input", () => apply(input.value, true));
-  row.addEventListener("dblclick", (e) => { if (e.target !== input) apply("", true); });
-  attachTip(row, { ...field, range: 'puntos "entrada/salida" de 0 a 1', reset: true });
-  register(path, (v) => apply(v, false), row);
-  apply(getAt(state.values, path), false);
-  return row;
+}
+function curvePath(pts) {
+  const f = pchipFn(pts), S = CURVE_SIZE, parts = [];
+  for (let i = 0; i <= 128; i++) { const x = i / 128; parts.push(`${i ? "L" : "M"}${(x * S).toFixed(1)} ${((1 - f(x)) * S).toFixed(1)}`); }
+  return parts.join("");
+}
+
+/** Luminance histogram (64 bins) of the original frame, read from the already loaded <img>. */
+function frameHistogram(img) {
+  if (!img.naturalWidth) return null;
+  const w = 96, h = Math.max(1, Math.round(w * img.naturalHeight / img.naturalWidth));
+  const canvas = el("canvas", { width: w, height: h });
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+  ctx.drawImage(img, 0, 0, w, h);
+  const px = ctx.getImageData(0, 0, w, h).data, bins = new Array(64).fill(0);
+  for (let i = 0; i < px.length; i += 4) {
+    bins[Math.min(63, Math.floor((0.2126 * px[i] + 0.7152 * px[i + 1] + 0.0722 * px[i + 2]) / 4))]++;
+  }
+  const top = Math.max(...bins.map(Math.sqrt)) || 1;
+  return bins.map((b) => Math.sqrt(b) / top);
+}
+
+const SVGNS = "http://www.w3.org/2000/svg";
+function svgEl(tag, attrs = {}) {
+  const node = document.createElementNS(SVGNS, tag);
+  for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, v);
+  return node;
+}
+
+/** Thumbnails of the current frame (server-side, `POST /api/thumbs`).
+ *  `sets` = [{ id, set: { "seccion.campo": valor } }] applied over `base` (default: the current values);
+ *  returns { id: dataURI }. Reused by every visual selector of the editor. */
+async function fetchThumbs(sets, size = 140, base = state.values) {
+  const res = await post("/api/thumbs", { values: base, variants: sets, size });
+  return (await res.json()).thumbs;
+}
+
+function curveView(section) {
+  const wrap = el("div", { class: "curve-editor" });
+  const S = CURVE_SIZE, P = CURVE_PAD;
+  let active = "maestra", selected = -1, dragging = false;
+  const pathOf = (key) => [section.key, key];
+  const read = (key) => parsePoints(getAt(state.values, pathOf(key))) || [];
+  const fieldOf = (key) => section.fields.find((f) => f.key === key);
+  const colorOf = () => CURVE_CHANNELS.find(([k]) => k === active)[2];
+
+  const tabs = el("div", { class: "tabs", role: "tablist", "aria-label": "Canal de la curva" });
+  const tabEls = {};
+  for (const [key, label, color] of CURVE_CHANNELS) {
+    const tab = el("button", { type: "button", class: "tab", role: "tab", id: `ct-${key}`, "aria-controls": "curvePanel",
+      style: `--c:${color}`, title: fieldOf(key)?.help || "", onclick: () => setActive(key) },
+    el("span", { class: "sw" }), label);
+    tab.addEventListener("keydown", (e) => {
+      const i = CURVE_CHANNELS.findIndex(([k]) => k === active), n = CURVE_CHANNELS.length;
+      const next = e.key === "ArrowRight" ? (i + 1) % n : e.key === "ArrowLeft" ? (i + n - 1) % n : -1;
+      if (next >= 0) { e.preventDefault(); setActive(CURVE_CHANNELS[next][0]); tabEls[CURVE_CHANNELS[next][0]].focus(); }
+    });
+    tabEls[key] = tab; tabs.append(tab);
+  }
+
+  const svg = svgEl("svg", { viewBox: `${-P} ${-P} ${S + 2 * P} ${S + 2 * P}`, class: "curve-graph", id: "curveGraph",
+    role: "application", tabindex: "0",
+    "aria-label": "Gráfico de la curva: clic agrega un punto, arrastra para moverlo, doble clic lo quita, flechas lo ajustan" });
+  const hist = svgEl("path", { class: "curve-hist" });
+  const grid = svgEl("g", { class: "curve-grid" });
+  for (let i = 0; i <= 4; i++) {
+    const p = (i * S) / 4;
+    grid.append(svgEl("line", { x1: p, y1: 0, x2: p, y2: S }), svgEl("line", { x1: 0, y1: p, x2: S, y2: p }));
+  }
+  const diag = svgEl("line", { class: "curve-diag", x1: 0, y1: S, x2: S, y2: 0 });
+  const lines = {};
+  for (const [key, , color] of CURVE_CHANNELS) lines[key] = svgEl("path", { class: "curve-line", stroke: color, fill: "none" });
+  const dots = svgEl("g", { class: "curve-dots" });
+  svg.append(grid, hist, diag, ...Object.values(lines), dots);
+
+  const readout = el("div", { class: "curve-readout mono muted", "aria-live": "polite" }, "\u00a0");
+  const reset = el("button", { type: "button", class: "btn small", onclick: () => { selected = -1; commit([], false); } }, "Restablecer");
+  const text = el("input", { type: "text", class: "curve-input", id: "curveText", placeholder: "0/0 0.5/0.55 1/1", spellcheck: "false" });
+  const textRow = el("div", { class: "curve-text" }, el("label", { class: "curve-text-label", for: "curveText" }, "Valor"), text);
+
+  const X = (x) => x * S, Y = (y) => (1 - y) * S;
+  const locked = (pts, i) => pts[i][0] === 0 || pts[i][0] === 1;
+
+  function paint() {
+    const pts = read(active), color = colorOf();
+    for (const [key] of CURVE_CHANNELS) {
+      const mine = read(key);
+      lines[key].setAttribute("d", mine.length ? curvePath(mine) : "");
+      lines[key].classList.toggle("on", key === active);
+      lines[key].classList.toggle("faint", key !== active);
+      tabEls[key].setAttribute("aria-selected", String(key === active));
+      tabEls[key].tabIndex = key === active ? 0 : -1;
+      tabEls[key].dataset.mod = String(mine.length > 0);
+    }
+    $("#curvePanel", wrap)?.setAttribute("aria-labelledby", `ct-${active}`);
+    diag.classList.toggle("hide", pts.length > 0);
+    dots.replaceChildren();
+    if (selected >= pts.length) selected = pts.length - 1;
+    pts.forEach(([x, y], i) => {
+      const g = svgEl("g", { class: "curve-pt", "data-i": i, tabindex: "0", role: "slider",
+        "aria-label": `Punto ${i + 1} de ${pts.length}`, "aria-valuemin": "0", "aria-valuemax": "100",
+        "aria-valuenow": String(Math.round(y * 100)), "aria-valuetext": `entrada ${fmt(x)}, salida ${fmt(y)}` });
+      g.append(svgEl("circle", { cx: X(x), cy: Y(y), r: 14, class: "hit" }),
+        svgEl("circle", { cx: X(x), cy: Y(y), r: i === selected ? 6.5 : 5, fill: i === selected ? color : "#000", stroke: color, class: "dot" }));
+      if (i === selected) g.classList.add("sel");
+      g.addEventListener("focus", () => { selected = i; showReadout(read(active), i); markSelected(); });
+      dots.append(g);
+    });
+    if (document.activeElement !== text) text.value = getAt(state.values, pathOf(active));
+    text.classList.remove("bad");
+    reset.disabled = pts.length === 0;
+    text.setAttribute("aria-label", `Curva ${fieldOf(active).label}, valor en texto`);
+    showReadout(pts, selected);
+  }
+  function markSelected() {
+    const color = colorOf();
+    $$(".curve-pt", dots).forEach((g, i) => {
+      const dot = g.querySelector(".dot"), on = i === selected;
+      g.classList.toggle("sel", on); dot.setAttribute("r", on ? 6.5 : 5); dot.setAttribute("fill", on ? color : "#000");
+    });
+  }
+  function showReadout(pts, i) {
+    readout.textContent = i >= 0 && pts[i] ? `Entrada ${fmt(pts[i][0])} → salida ${fmt(pts[i][1])}` : "\u00a0";
+  }
+  function commit(pts, refocus = true) {
+    onValue(pathOf(active), formatPoints(pts));
+    paint();
+    if (refocus && selected >= 0) dots.querySelector(`[data-i="${selected}"]`)?.focus({ preventScroll: true });
+  }
+  function setActive(key) { active = key; selected = -1; paint(); refreshThumbs(); }
+
+  const toUnit = (e) => {
+    const r = svg.getBoundingClientRect(), k = (S + 2 * P) / r.width;
+    return [((e.clientX - r.left) * k - P) / S, 1 - ((e.clientY - r.top) * k - P) / S, k];
+  };
+  const hit = (pts, ux, uy, k) => {
+    let best = -1, bestD = (HIT_RADIUS * k) / S;
+    pts.forEach(([x, y], i) => { const d = Math.hypot(x - ux, y - uy); if (d <= bestD) { best = i; bestD = d; } });
+    return best;
+  };
+  const round3 = (v) => Math.round(v * 1000) / 1000;
+  function moveTo(pts, i, ux, uy) {
+    const lo = i > 0 ? pts[i - 1][0] + MIN_GAP : 0, hi = i < pts.length - 1 ? pts[i + 1][0] - MIN_GAP : 1;
+    const x = locked(pts, i) ? pts[i][0] : clamp(round3(ux), Math.min(lo, hi), Math.max(lo, hi));
+    pts[i] = [x, clamp(round3(uy), 0, 1)];
+  }
+  svg.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    let pts = read(active);
+    const [ux, uy, k] = toUnit(e);
+    let i = hit(pts, ux, uy, k);
+    if (i < 0) {
+      if (!pts.length) pts = [[0, 0], [1, 1]];
+      const nx = round3(clamp(ux, 0, 1));
+      if (pts.some(([x]) => Math.abs(x - nx) < MIN_GAP)) return;
+      pts.push([nx, clamp(round3(uy), 0, 1)]);
+      pts.sort((a, b) => a[0] - b[0]);
+      selected = pts.findIndex(([x]) => x === nx);
+      commit(pts, false);
+    } else { selected = i; paint(); }
+    dragging = true;
+    svg.setPointerCapture(e.pointerId);
+    svg.focus({ preventScroll: true });
+    const move = (ev) => {
+      const cur = read(active), [mx, my] = toUnit(ev);
+      if (!cur[selected]) return;
+      moveTo(cur, selected, mx, my); commit(cur, false);
+    };
+    const up = () => {
+      dragging = false;
+      svg.removeEventListener("pointermove", move); svg.removeEventListener("pointerup", up); svg.removeEventListener("pointercancel", up);
+    };
+    svg.addEventListener("pointermove", move); svg.addEventListener("pointerup", up); svg.addEventListener("pointercancel", up);
+  });
+  function removeAt(i) {
+    const pts = read(active);
+    if (!pts[i] || pts.length <= 2 || locked(pts, i)) return false;
+    pts.splice(i, 1); selected = Math.min(i, pts.length - 1); commit(pts); return true;
+  }
+  svg.addEventListener("dblclick", (e) => {
+    const [ux, uy, k] = toUnit(e), i = hit(read(active), ux, uy, k);
+    if (i >= 0) removeAt(i);
+  });
+  svg.addEventListener("keydown", (e) => {
+    const pts = read(active);
+    if (selected < 0 || !pts[selected]) return;
+    if (e.key === "Delete" || e.key === "Backspace") { e.preventDefault(); removeAt(selected); return; }
+    const step = e.shiftKey ? 0.05 : 0.01;
+    const dx = e.key === "ArrowRight" ? step : e.key === "ArrowLeft" ? -step : 0;
+    const dy = e.key === "ArrowUp" ? step : e.key === "ArrowDown" ? -step : 0;
+    if (!dx && !dy) return;
+    e.preventDefault();
+    const [x, y] = pts[selected];
+    moveTo(pts, selected, x + dx, y + dy); commit(pts);
+  });
+
+  text.addEventListener("input", () => {
+    const pts = parsePoints(text.value);
+    text.classList.toggle("bad", pts === null);
+    if (pts === null) return;
+    selected = -1;
+    onValue(pathOf(active), text.value.trim());
+    paint();
+  });
+
+  // Histograma del cuadro original (solo en el navegador)
+  const img = $("#imgOrig");
+  const drawHist = () => {
+    const bins = frameHistogram(img);
+    if (!bins) { hist.setAttribute("d", ""); return; }
+    const w = S / bins.length, top = (b) => (S - b * S * 0.9).toFixed(1);
+    hist.setAttribute("d", `M0 ${S}` + bins.map((b, i) => `L${(i * w).toFixed(1)} ${top(b)}L${((i + 1) * w).toFixed(1)} ${top(b)}`).join("") + `L${S} ${S}Z`);
+  };
+
+  // Ejemplos: miniaturas del cuadro actual con la curva aplicada al canal activo
+  const presetBtns = CURVE_PRESETS.map(([name, pts]) => {
+    const image = el("img", { alt: `Ejemplo ${name}`, width: 120, height: 68, draggable: "false" });
+    const btn = el("button", { type: "button", class: "preset-thumb", title: pts || "Sin curva",
+      onclick: () => { selected = -1; commit(parsePoints(pts) || [], false); } }, image, el("span", {}, name));
+    return { btn, image, pts };
+  });
+  const presets = el("div", { class: "preset-grid", role: "group", "aria-label": "Curvas de ejemplo" }, presetBtns.map((p) => p.btn));
+  let thumbSeq = 0;
+  const refreshThumbs = debounce(async () => {
+    if (!state.source || !state.values || !wrap.isConnected) return;
+    const seq = ++thumbSeq, field = `${section.key}.${active}`;
+    try {
+      const thumbs = await fetchThumbs(presetBtns.map((p, i) => ({ id: String(i), set: { [field]: p.pts } })), 120);
+      if (seq !== thumbSeq) return;
+      presetBtns.forEach((p, i) => { if (thumbs[i]) p.image.src = thumbs[i]; });
+    } catch { /* las miniaturas son opcionales */ }
+  }, 300);
+  img.addEventListener("load", () => { drawHist(); refreshThumbs(); });
+  state.onRendered = () => { if (wrap.isConnected) refreshThumbs(); };
+
+  for (const [key] of CURVE_CHANNELS) register(pathOf(key), () => { if (!dragging) paint(); }, wrap);
+  const hint = el("p", { class: "hint" }, "Clic agrega un punto, arrastra para moverlo, doble clic lo quita. Con un punto elegido usa las flechas (Shift = más rápido).");
+  wrap.append(presets, tabs,
+    el("div", { class: "curve-box", id: "curvePanel", role: "tabpanel", "aria-labelledby": `ct-${active}` }, svg),
+    el("div", { class: "curve-bar" }, readout, reset), hint, textRow);
+  paint(); drawHist(); refreshThumbs();
+  return wrap;
 }
 
 function fieldRow(field, path) {
   if (field.kind === "num") return sliderRow(field, path);
   if (field.kind === "bool") return toggleRow(field, path);
   if (field.kind === "choice") return choiceRow(field, path);
-  if (field.kind === "curve") return curveRow(field, path);
   if (field.widget === "lut") return lutRow(field, path);
   return el("div", {});
 }
@@ -444,15 +723,6 @@ function gradeView(section) {
     return el("div", { class: "zone" }, el("div", { class: "zone-head" }, swatch, el("b", {}, zone.label),
       el("span", { class: "muted" }, zone.help)), hueRow, satRow);
   }));
-}
-
-function curveView(section) {
-  const wrap = el("div", {});
-  wrap.append(el("div", { class: "presets", role: "group", "aria-label": "Curvas de ejemplo" },
-    CURVE_PRESETS.map(([name, pts]) => el("button", { type: "button", class: "preset", title: pts || "Sin curva",
-      onclick: () => { for (const key of ["maestra"]) { const c = controls.get(`${section.key}.${key}`); c.update(pts); onValue([section.key, key], pts); } } }, name))));
-  for (const f of section.fields) wrap.append(curveRow(f, [section.key, f.key]));
-  return wrap;
 }
 
 function genericView(fields, base) {
@@ -546,6 +816,7 @@ const renderNow = async () => {
     view.url = url;
     $("#frame").dataset.busy = "false";
     setStatus("ok", `Renderizado en ${res.headers.get("X-Render-Ms")} ms`);
+    state.onRendered?.();
   } catch (err) {
     if (err.name === "AbortError" || seq !== view.renderSeq) return;
     $("#frame").dataset.busy = "false";

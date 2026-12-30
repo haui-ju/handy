@@ -110,6 +110,11 @@ antes y después (teclas 1, 2 y 3: comparar, original, resultado).
   bajo el divisor. Si no quedan 5 s, la ventana se corre para terminar en el final y el cursor salta al
   nuevo inicio. Cambiar un control deja el clip desactualizado: vuelve la imagen fija y se regenera al
   pulsar ▶ otra vez. **⏮/⏭** (o ← y → con la vista previa enfocada) pasan de a un cuadro.
+- Curva: gráfico con pestañas Maestra / R / G / B. Clic agrega un punto, arrastrar lo mueve (los
+  extremos solo suben y bajan), doble clic lo quita, flechas lo ajustan (Shift = más rápido); la curva
+  se dibuja con la misma interpolación pchip de ffmpeg y detrás se ve el histograma del cuadro. Los
+  ejemplos (Fílmica suave, Contraste en S...) son miniaturas del cuadro actual con la curva aplicada;
+  el texto `x/y` sigue ahí, pequeño y editable.
 - Guardar valida con el mismo esquema, escribe `filtros/<nombre>.yaml` con los comentarios de rango y
   efecto de cada campo y pide confirmación antes de sobrescribir. El panel "YAML resultante" muestra
   el archivo que se escribiría. Ctrl+C en la terminal cierra el servidor.

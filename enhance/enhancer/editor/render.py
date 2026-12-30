@@ -5,6 +5,7 @@ import hashlib
 import itertools
 import threading
 import time
+from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -23,6 +24,9 @@ PREVIEW_HEIGHT = 1080
 CLIP_SECONDS = 5.0
 CLIP_HEIGHT = 540
 CLIP_CACHE = 8
+THUMB_SIZE = 140
+THUMB_MIN, THUMB_MAX = 48, 320
+THUMB_CACHE = 400
 JPEG_QUALITY = "3"
 DEFAULT_POSITION = 0.5
 SCALE = f"scale=-2:'min({PREVIEW_HEIGHT},ih)'"
@@ -72,6 +76,7 @@ class Workspace:
         self._measured: Measured | None = None
         self._frame_info: FrameInfo | None = None
         self._generation = 0
+        self._thumbs: OrderedDict[str, bytes] = OrderedDict()
 
     @property
     def info(self) -> FrameInfo | None:
@@ -137,6 +142,39 @@ class Workspace:
             return out.read_bytes(), time.monotonic() - start
         finally:
             out.unlink(missing_ok=True)
+
+    def thumb(self, grade: Grade, size: int = THUMB_SIZE) -> tuple[bytes, bool]:
+        """Small JPEG (`size` px tall) of the current frame through `grade`; (bytes, cached).
+
+        Same engine as `render`, on the CPU path so many thumbnails stay light. Cached by
+        (frame, grade, size): a new frame makes every key different."""
+        size = max(THUMB_MIN, min(int(size), THUMB_MAX))
+        with self._lock:
+            frame, measured = self._frame, self._measured
+        if frame is None:
+            raise ValueError("primero carga una imagen o un video.")
+        key = hashlib.sha1(f"{frame.name}|{size}|{grade!r}|{measured!r}".encode()).hexdigest()
+        with self._lock:
+            hit = self._thumbs.get(key)
+            if hit is not None:
+                self._thumbs.move_to_end(key)
+                return hit, True
+        graph = build_graph(for_still(grade), measured, vulkan=False)
+        _, extra = ffmpeg_args(graph)
+        chain = ",".join([f"scale=-2:{size}:flags=area", *([graph.chain] if graph.chain else [])])
+        out = self.root / f"thumb-{next(self._counter)}.jpg"
+        cmd = [tools.find("ffmpeg"), "-v", "error", "-y", "-i", frame, *extra, "-vf", chain,
+               "-frames:v", "1", "-pix_fmt", "yuvj420p", "-q:v", "4", out]
+        try:
+            tools.run(cmd, cancel=threading.Event())
+            data = out.read_bytes()
+        finally:
+            out.unlink(missing_ok=True)
+        with self._lock:
+            self._thumbs[key] = data
+            while len(self._thumbs) > THUMB_CACHE:
+                self._thumbs.popitem(last=False)
+        return data, False
 
     def clip(self, grade: Grade | None, t: float, cancel: threading.Event) -> Clip:
         """A short preview clip from `t` (the same engine as the final output), cached.
