@@ -14,6 +14,7 @@ PRESETS = ("light", "medium", "strong")
 SCALES = (2, 3, 4)
 MODELS = ("rapido", "fast", "quality")
 IA_MIX_RANGE = (0, 100)
+IA_INPUT_RANGE = (50, 100)
 CRF_RANGE = (0, 51)
 ENCODERS = ("auto", "hw", "cpu")
 
@@ -29,6 +30,7 @@ class Options:
     stabilize: str | None = None      # strength name (suave, normal, fuerte, tripode) or off
     scale: Literal[2, 3, 4] = 2
     model: Literal["rapido", "fast", "quality"] = "rapido"
+    ia_input: int = 60                # rapido: % of the input resolution the AI sees, 50-100
     ia_mix: int = 50                  # rapido: weight of the AI against the lanczos source, 0-100
     fps: int | None = None
     crf: int = 18
@@ -56,6 +58,9 @@ class Options:
         if not IA_MIX_RANGE[0] <= self.ia_mix <= IA_MIX_RANGE[1]:
             raise OptionsError(f"--ia-mezcla debe estar entre {IA_MIX_RANGE[0]} y "
                                f"{IA_MIX_RANGE[1]}.")
+        if not IA_INPUT_RANGE[0] <= self.ia_input <= IA_INPUT_RANGE[1]:
+            raise OptionsError(f"--ia-entrada debe estar entre {IA_INPUT_RANGE[0]} y "
+                               f"{IA_INPUT_RANGE[1]}.")
         if not CRF_RANGE[0] <= self.crf <= CRF_RANGE[1]:
             raise OptionsError(f"--crf debe estar entre {CRF_RANGE[0]} y {CRF_RANGE[1]}.")
         if self.fps is not None and self.fps < 1:
@@ -92,8 +97,8 @@ def _effective_encoder(options: Options) -> str:
 
 def _ignored_fields(mode: str, model: str = "rapido") -> tuple[str, ...]:
     if mode != "ai":
-        return ("scale", "model", "ia_mix")
-    return ("preset",) if model == "rapido" else ("preset", "ia_mix")
+        return ("scale", "model", "ia_mix", "ia_input")
+    return ("preset",) if model == "rapido" else ("preset", "ia_mix", "ia_input")
 
 
 def _check(flag: str, value: object, allowed: tuple) -> None:

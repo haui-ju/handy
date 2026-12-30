@@ -43,6 +43,9 @@ STALL_SECONDS = 120.0             # no frame written to the encoder for this lon
 STALL_ENV = "ENHANCE_STALL_SECONDS"
 SEGMENT_WORKERS = 2               # segments in flight: CPU decode of one overlaps the AI of another
 WORKERS_ENV = "ENHANCE_SEGMENT_WORKERS"
+SCALER_ENV = "ENHANCE_SCALER"          # experiments: ffmpeg scale flags of the final resize
+SHARPEN_ENV = "ENHANCE_SHARPEN"        # experiments: filter after the blend ("none" = off)
+SHARPEN = "cas=0.35"                   # mild contrast-adaptive sharpen: no halos, ~free
 POLL = 0.2
 AI_QUEUE = 8
 SOURCE_QUEUE_BYTES = 256 * 1024 * 1024
@@ -113,17 +116,17 @@ def even(value: float, minimum: int = 16) -> int:
     return max(minimum, int(round(value / 2)) * 2)
 
 
-def ai_input_size(width: int, height: int) -> tuple[int, int]:
-    """Half of the source (even): the network enlarges x4, the final picture is x2."""
-    return even(width / 2), even(height / 2)
+def ai_input_size(width: int, height: int, percent: int = 50) -> tuple[int, int]:
+    """`percent` % of the source (even) is what the network sees; it enlarges x4."""
+    return even(width * percent / 100), even(height * percent / 100)
 
 
 def geometry(width: int, height: int, out: tuple[int, int], mix: int,
-             ai_scale: int = 4) -> Geometry:
+             ai_scale: int = 4, ai_percent: int = 50) -> Geometry:
     """Pipe sizes for a (displayed) source of width x height and a final size `out`."""
     if mix == 0:                    # no AI: the "AI" stream is the source itself
         return Geometry((width, height), (width, height), (width, height), out, mix)
-    aw, ah = ai_input_size(width, height)
+    aw, ah = ai_input_size(width, height, ai_percent)
     return Geometry((width, height), (aw, ah), (aw * ai_scale, ah * ai_scale), out, mix)
 
 
@@ -166,7 +169,7 @@ def pf_command(part: Path, geo: Geometry, rate: str, options: Any, *,
     """ffmpeg that blends the AI output with the lanczos source and encodes the segment."""
     opts = encode.effective(options)
     ow, oh = geo.out
-    lanczos = f"scale={ow}:{oh}:flags=lanczos"
+    lanczos = f"scale={ow}:{oh}:flags={os.environ.get(SCALER_ENV, 'lanczos')}"
     raw = ["-f", "rawvideo", "-r", rate]
     aw, ah = geo.ai_out
     if geo.blends:
@@ -180,6 +183,9 @@ def pf_command(part: Path, geo: Geometry, rate: str, options: Any, *,
     else:
         inputs = [*raw, "-pix_fmt", "rgb24", "-s", f"{aw}x{ah}", "-i", "pipe:0"]
         body = f"[0:v]{lanczos}" if (aw, ah) != (ow, oh) else "[0:v]null"
+    sharpen = os.environ.get(SHARPEN_ENV, SHARPEN)
+    if sharpen != "none" and geo.mix > 0:
+        body = f"{body},{sharpen}"
     graph = f"{encode.video_filter(body, opts)}[fv]"
     return [tools.find("ffmpeg"), "-v", "error", "-nostdin", "-y", *encode.device_args(opts),
             *inputs, "-filter_complex", graph, "-map", "[fv]", "-an",

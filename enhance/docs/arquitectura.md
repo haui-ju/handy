@@ -37,6 +37,7 @@ Opciones de la v1:
 | `--scale` | `2`, `3`, `4` (modo ai) | `2` |
 | `--model` | `rapido` (streaming OpenVINO, `enhancer/stream.py` y `ai_openvino.py`), `fast` (realesr-animevideov3 ncnn), `quality` (realesrgan-x4plus) | `rapido` |
 | `--ia-mezcla` | 0–100 (peso de la IA en `rapido`) | `50` |
+| `--ia-entrada` | 50–100 (% de la resolución de entrada que ve la IA en `rapido`; más = más detalle y más lento) | `60` |
 | `--fps` | entero, p. ej. `60` | sin cambio |
 | `--crf` | 0–51 (calidad del encode final, menor es mejor) | `18` |
 | `--dry-run` | bandera: muestra el plan y la estimación sin procesar | apagado |

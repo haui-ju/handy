@@ -7,6 +7,7 @@ def test_defaults():
     o = Options()
     assert (o.mode, o.preset, o.stabilize) == ("clean", "medium", None)
     assert (o.scale, o.model, o.ia_mix) == (2, "rapido", 50)
+    assert o.ia_input == 60
     assert (o.fps, o.crf, o.dry_run) == (None, 18, False)
 
 
@@ -89,6 +90,11 @@ def test_fingerprint_includes_stabilization_strength_in_every_mode():
         assert Options(mode=mode, stabilize="fuerte").fingerprint() != normal
         assert Options(mode=mode, stabilize=True).fingerprint() == normal
     assert Options().fingerprint() == Options(stabilize=False).fingerprint()
+
+
+def test_ia_input_validated():
+    with pytest.raises(OptionsError, match="--ia-entrada"):
+        Options(mode="ai", ia_input=30)
 
 
 def test_ia_mix_validated():

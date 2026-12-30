@@ -299,7 +299,7 @@ def environment_lines(stage_names: Sequence[str], options: Options) -> list[str]
     if "upscale" in stage_names:
         if options.model == "rapido":
             lines.append(f"motor rápido: OpenVINO · {_guard(_openvino_text)} · "
-                         f"mezcla IA {options.ia_mix} %")
+                         f"mezcla IA {options.ia_mix} %, entrada {options.ia_input} %")
         else:
             binary = _guard(lambda: str(tools.find(upscale.BINARY)))
             model = upscale.MODELS[options.model].name
@@ -340,7 +340,7 @@ def options_lines(options: Options) -> list[str]:
     """Effective options: only those that apply to the mode, plus the filter and its hash."""
     names = ["mode", "scale", "model"] if options.mode == "ai" else ["mode", "preset"]
     if options.mode == "ai" and options.model == "rapido":
-        names.append("ia_mix")
+        names += ["ia_mix", "ia_input"]
     shown = {name: getattr(options, name) for name in names}
     shown["estabilizar"] = options.stabilize or "no"
     if options.fps is not None:

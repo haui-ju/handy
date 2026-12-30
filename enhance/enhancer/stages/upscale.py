@@ -35,7 +35,7 @@ class ModelSpec:
 
 
 MODELS: dict[str, ModelSpec] = {
-    "rapido": ModelSpec("rapido", (2,), 0.15, 2),
+    "rapido": ModelSpec("rapido", (2,), 0.10, 2),
     "fast": ModelSpec("realesr-animevideov3", (2, 3, 4), 2.7, 2),
     "quality": ModelSpec("realesrgan-x4plus", (4,), 22.5, 4),
 }
@@ -141,6 +141,14 @@ def _run_binary(cmd: list[str | Path], ctx: StageContext) -> None:
         ) from exc
 
 
+def _ai_megapixels(info: MediaInfo, options: Options, model: str) -> float:
+    """Pixels that cost time: `rapido` runs the network on `ia_input` % of each side."""
+    megapixels = info.width * info.height / 1e6
+    if model == "rapido":
+        megapixels *= (options.ia_input / 50) ** 2
+    return megapixels
+
+
 class UpscaleStage:
     name = "upscale"
 
@@ -155,7 +163,7 @@ class UpscaleStage:
     def weight(self, info: MediaInfo, options: Options) -> float:
         spec = MODELS[engine_for(info, options)[0]]
         scale = effective_scale(info, options.scale) or options.scale
-        megapixels = info.width * info.height / 1e6
+        megapixels = _ai_megapixels(info, options, spec.name)
         measured = self._measured(info, options)
         if measured is not None:
             return (info.frame_count or 1) * megapixels * measured
@@ -172,7 +180,8 @@ class UpscaleStage:
             return None
         spec = MODELS[engine_for(info, options)[0]]
         scale = effective_scale(info, options.scale) or options.scale
-        return calibration.cost(STAGE_KEY, spec.name, scale, info.width * info.height / 1e6)
+        return calibration.cost(STAGE_KEY, spec.name, scale,
+                                _ai_megapixels(info, options, spec.name))
 
     def run(self, src: Path, dst: Path, info: MediaInfo, ctx: StageContext) -> None:
         scale = effective_scale(info, ctx.options.scale)
@@ -197,14 +206,15 @@ class UpscaleStage:
         from enhancer import stream
         shown = displayed(info)
         geo = stream.geometry(shown.width, shown.height, output_size(info, 2),
-                              ctx.options.ia_mix)
+                              ctx.options.ia_mix, ai_percent=ctx.options.ia_input)
         stabilizer = frames.prepare_stabilizer(src, info, ctx)
         engine = (stream.IdentityEngine(*geo.ai_in[::-1]) if geo.mix == 0
                   else stream.open_engine(src, info, ctx, geo))
         started = time.monotonic()
         produced = stream.process(src, dst, info, ctx, engine, geo, stabilizer=stabilizer)
-        calibration.record(STAGE_KEY, MODELS["rapido"].name, 2, info.width * info.height / 1e6,
-                           produced, time.monotonic() - started)
+        calibration.record(STAGE_KEY, MODELS["rapido"].name, 2,
+                           _ai_megapixels(info, ctx.options, "rapido"), produced,
+                           time.monotonic() - started)
 
     def _run_video(self, src: Path, dst: Path, info: MediaInfo, ctx: StageContext,
                    spec: ModelSpec, scale: int) -> None:

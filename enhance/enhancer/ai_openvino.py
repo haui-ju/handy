@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import importlib.util
+import os
 import pickle
 import zipfile
 from collections import deque
@@ -32,6 +33,8 @@ UPSCALE = 4                 # the network enlarges x4 (the stream stage combines
 DEVICE = "GPU"
 REQUESTS = 4                # asynchronous inference requests in flight
 CALIBRATION_FRAMES = 14
+CALIBRATION_ENV = "ENHANCE_CALIBRATION_FRAMES"   # experiments: more frames, other cache file
+PRECISION_ENV = "ENHANCE_PRECISION"              # experiments: "fp16" skips INT8
 MIN_SIDE = 16
 
 _cache: dict[str, str | None] = {}
@@ -169,8 +172,17 @@ def build_model(weights: dict[str, np.ndarray], height: int, width: int) -> Any:
     return ov.Model([op.add(out, near)], [x], MODEL_NAME)
 
 
+def calibration_frames() -> int:
+    try:
+        return max(1, int(os.environ.get(CALIBRATION_ENV, CALIBRATION_FRAMES)))
+    except ValueError:
+        return CALIBRATION_FRAMES
+
+
 def model_paths(height: int, width: int) -> tuple[Path, Path]:
     stem = f"anime-x{UPSCALE}-{height}x{width}"
+    if calibration_frames() != CALIBRATION_FRAMES:
+        stem += f"-c{calibration_frames()}"
     return MODEL_DIR / f"{stem}-fp16.xml", MODEL_DIR / f"{stem}-int8.xml"
 
 
@@ -183,6 +195,8 @@ def ensure_model(height: int, width: int,
     """
     import openvino as ov
     fp16, int8 = model_paths(height, width)
+    if os.environ.get(PRECISION_ENV) == "fp16" and fp16.is_file():
+        return fp16, "fp16"
     if int8.is_file():
         return int8, "int8"
     MODEL_DIR.mkdir(parents=True, exist_ok=True)
@@ -280,10 +294,11 @@ def calibration_frames_command(src: Path, out: Path, height: int, width: int,
                                duration: float | None) -> list[str | Path]:
     """ffmpeg command writing `CALIBRATION_FRAMES` evenly spaced raw rgb24 frames of `src`."""
     from enhancer import tools
-    rate = CALIBRATION_FRAMES / max(duration or 1.0, 1.0)
+    count = calibration_frames()
+    rate = count / max(duration or 1.0, 1.0)
     return [tools.find("ffmpeg"), "-v", "error", "-nostdin", "-y", "-i", src.resolve(),
             "-vf", f"fps={rate:.6f},scale={width}:{height}:flags=area", "-an",
-            "-frames:v", str(CALIBRATION_FRAMES), "-f", "rawvideo", "-pix_fmt", "rgb24", out]
+            "-frames:v", str(count), "-f", "rawvideo", "-pix_fmt", "rgb24", out]
 
 
 def load_calibration(raw: Path, height: int, width: int) -> np.ndarray:

@@ -143,6 +143,11 @@ def test_geometry_halves_the_input():
     assert geo.ai_in == (296, 640) and geo.ai_out == (1184, 2560) and geo.blends
 
 
+def test_geometry_ai_percent():
+    geo = stream.geometry(592, 1280, (1184, 2560), 50, ai_percent=60)
+    assert geo.ai_in == (356, 768) and geo.ai_out == (1424, 3072)
+
+
 def test_plan_chunks_used_by_stream_match_frames(video_progressive):
     assert len(frames.plan_chunks(probe(video_progressive), 1.0)) == 2
 

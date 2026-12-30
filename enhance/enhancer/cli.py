@@ -84,6 +84,9 @@ def build_parser(filters: FilterSet | None = None) -> argparse.ArgumentParser:
     parser.add_argument("--ia-mezcla", type=_integer, metavar="0-100",
                         help="modelo rapido: cuánto pesa la IA frente al escalado normal "
                         "(por defecto 50; menos = más natural, más = más detalle)")
+    parser.add_argument("--ia-entrada", type=_integer, metavar="50-100",
+                        help="modelo rapido: porcentaje de la resolución de entrada que ve la IA "
+                        "(por defecto 50; más = más detalle y más lento)")
     parser.add_argument("--fps", type=_integer, help="interpola cuadros hasta N fps, p. ej. 60")
     parser.add_argument("--crf", type=_integer, default=18,
                         help="calidad del encode final, 0-51, menor es mejor (por defecto 18)")
@@ -153,7 +156,7 @@ def _integer(text: str) -> int:
 def _options_from(parsed: argparse.Namespace, console: Console) -> Options:
     _warn_ignored(parsed, console)
     given = {"preset": parsed.preset, "scale": parsed.scale, "model": parsed.model,
-             "ia_mix": parsed.ia_mezcla}
+             "ia_mix": parsed.ia_mezcla, "ia_input": parsed.ia_entrada}
     extra = {key: value for key, value in given.items() if value is not None}
     return Options(mode=parsed.mode, stabilize=_strength(parsed), fps=parsed.fps,
                    crf=parsed.crf, encoder=parsed.codificador, dry_run=parsed.dry_run,
@@ -218,7 +221,8 @@ def _ask_filter(parsed: argparse.Namespace, filters: FilterSet, console: Console
 def _warn_ignored(parsed: argparse.Namespace, console: Console) -> None:
     if parsed.mode == "clean":
         ignored = [f for f, v in (("--scale", parsed.scale), ("--model", parsed.model),
-                                  ("--ia-mezcla", parsed.ia_mezcla)) if v is not None]
+                                  ("--ia-mezcla", parsed.ia_mezcla),
+                                  ("--ia-entrada", parsed.ia_entrada)) if v is not None]
         mode = "ai"
     else:
         ignored = [f for f, v in (("--preset", parsed.preset),) if v]
