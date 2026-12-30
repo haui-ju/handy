@@ -1,0 +1,282 @@
+# Arquitectura de enhance
+
+Documento de referencia para todos los changes de OpenSpec. Define la estructura, los
+contratos entre módulos y qué change es dueño de cada pieza, para que varios changes
+se implementen en paralelo sin pisarse.
+
+## Objetivo de la versión 1
+
+Mejorar la calidad de videos (y fotos, en el modo IA) **en la máquina local**, sin
+servicios en la nube y sin GPU NVIDIA:
+
+| Modo | Herramienta | Qué hace | Costo |
+|---|---|---|---|
+| `clean` (por defecto) | filtros de ffmpeg | desentrelaza, quita ruido, da nitidez, estabiliza (opcional) | rápido, CPU |
+| `ai` | Real-ESRGAN (ncnn-vulkan) | escala ×2/×3/×4 reconstruyendo detalle | lento, GPU Intel por Vulkan |
+| `--fps N` (con cualquier modo) | RIFE (ncnn-vulkan) | interpola cuadros (30 → 60) | medio, GPU por Vulkan |
+
+## Uso
+
+```bash
+./install.sh                                   # dependencias + binarios de IA en vendor/
+python3 enhance.py doctor                      # revisa que todo esté listo
+python3 enhance.py <input> <output> [opciones]
+```
+
+- `<input>`: un archivo o una carpeta (recursiva). Nunca se modifica.
+- `<output>`: siempre una carpeta. Dentro se crea `enhanced/` con las mismas subcarpetas.
+- Ctrl+C guarda el avance; repetir el mismo comando continúa.
+
+Opciones de la v1:
+
+| Opción | Valores | Por defecto |
+|---|---|---|
+| `--mode` | `clean`, `ai` | `clean` |
+| `--preset` | `light`, `medium`, `strong` (intensidad del modo clean) | `medium` |
+| `--stabilize` | bandera | apagado |
+| `--scale` | `2`, `3`, `4` (modo ai) | `2` |
+| `--model` | `fast` (realesr-animevideov3), `quality` (realesrgan-x4plus) | `fast` |
+| `--fps` | entero, p. ej. `60` | sin cambio |
+| `--crf` | 0–51 (calidad del encode final, menor es mejor) | `18` |
+| `--dry-run` | bandera: muestra el plan y la estimación sin procesar | apagado |
+
+## Estructura
+
+```
+enhance/
+├── enhance.py              # punto de entrada: solo llama a enhancer.cli.main()
+├── install.sh              # instala dependencias de sistema y descarga vendor/
+├── pyproject.toml          # config de pytest y ruff (no se empaqueta)
+├── README.md               # guía de uso en español
+├── docs/arquitectura.md    # este documento
+├── enhancer/
+│   ├── __init__.py
+│   ├── cli.py              # argparse → Options; subcomando doctor; arranca runner
+│   ├── options.py          # dataclass Options (inmutable) + validación
+│   ├── discovery.py        # encuentra medios y arma Jobs con su ruta de salida
+│   ├── probe.py            # ffprobe → MediaInfo
+│   ├── tools.py            # localiza binarios y ejecuta procesos (cancelables)
+│   ├── state.py            # diario de avance para continuar tras Ctrl+C
+│   ├── runner.py           # recorre Jobs, arma la cadena de etapas, maneja errores
+│   ├── ui.py               # pantalla rich (progreso, activos, listos)
+│   ├── doctor.py           # chequeo de dependencias y GPU Vulkan
+│   ├── encode.py           # argumentos comunes de encode final y mux de audio
+│   ├── frames.py           # extraer/reensamblar cuadros por tramos (chunks)
+│   └── stages/
+│       ├── __init__.py     # build_chain(options) -> list[Stage]
+│       ├── base.py         # Protocol Stage + tipos compartidos
+│       ├── clean.py        # etapa ffmpeg
+│       ├── upscale.py      # etapa Real-ESRGAN (video e imagen)
+│       └── interpolate.py  # etapa RIFE
+├── vendor/                 # ignorado por git: bin/ y models/ que baja install.sh
+└── tests/
+```
+
+## Dueños por change
+
+| Change | Módulos que crea | Depende de | Ola |
+|---|---|---|---|
+| `instalacion-y-diagnostico` | `install.sh`, `vendor/` (layout), `enhancer/doctor.py`, `.gitignore` | contratos de este documento | 1 |
+| `nucleo-cli` | `enhance.py`, `pyproject.toml`, `cli.py`, `options.py`, `discovery.py`, `probe.py`, `tools.py`, `state.py`, `runner.py`, `ui.py`, `encode.py`, `stages/base.py`, `stages/__init__.py`, `tests/conftest.py` | contratos de este documento | 1 |
+| `modo-limpieza` | `stages/clean.py` | `nucleo-cli` | 2 |
+| `modo-ia` | `frames.py`, `stages/upscale.py` | `nucleo-cli`, `instalacion-y-diagnostico` | 2 |
+| `interpolacion-fps` | `stages/interpolate.py` | `modo-ia` (usa `frames.py`) | 3 |
+
+Las dos changes de una misma ola se implementan en paralelo. `README.md` lo crea
+`nucleo-cli` con la sección general; cada change agrega su propia sección.
+`stages/__init__.py` lo crea `nucleo-cli` con un registro que tolera etapas aún no
+implementadas (ver "Registro de etapas").
+
+## Contratos
+
+Son la interfaz entre changes. Se implementan tal cual; cambiar uno es una decisión
+explícita en el design del change que lo posee.
+
+### `options.py`
+
+```python
+@dataclass(frozen=True)
+class Options:
+    mode: Literal["clean", "ai"] = "clean"
+    preset: Literal["light", "medium", "strong"] = "medium"
+    stabilize: bool = False
+    scale: Literal[2, 3, 4] = 2
+    model: Literal["fast", "quality"] = "fast"
+    fps: int | None = None
+    crf: int = 18
+    dry_run: bool = False
+
+    def fingerprint(self) -> str: ...   # hash estable de lo que afecta al resultado (no dry_run)
+```
+
+### `probe.py`
+
+```python
+@dataclass(frozen=True)
+class MediaInfo:
+    kind: Literal["video", "image"]
+    width: int
+    height: int
+    duration: float | None        # segundos; None en imágenes
+    fps: float | None             # avg_frame_rate; None en imágenes
+    frame_count: int | None       # estimado si el contenedor no lo trae
+    interlaced: bool              # field_order distinto de progressive/unknown
+    has_audio: bool
+    audio_codec: str | None
+    rotation: int                 # 0/90/180/270 desde side data
+
+def probe(path: Path) -> MediaInfo   # lanza ProbeError si ffprobe no puede leerlo
+```
+
+### `tools.py`
+
+```python
+VENDOR = Path(__file__).resolve().parent.parent / "vendor"
+
+class ToolMissing(Exception): ...     # mensaje en español con cómo instalarlo
+class ToolFailed(Exception): ...      # incluye comando, código de salida y la cola de stderr
+class Cancelled(Exception): ...
+
+def find(name: str) -> Path
+    # Busca primero en vendor/bin/<name> y luego en PATH. Lanza ToolMissing.
+
+def models_dir(tool: str) -> Path
+    # vendor/models/<tool>/ ; lanza ToolMissing si no existe.
+
+def run(cmd: Sequence[str | Path], *, cancel: threading.Event,
+        on_line: Callable[[str], None] | None = None, cwd: Path | None = None) -> None
+    # Ejecuta sin shell, en su propio grupo de procesos. Llama on_line con cada línea de
+    # stderr/stdout. Si cancel se activa, termina el proceso (SIGTERM, luego SIGKILL a los
+    # 5 s) y lanza Cancelled. Si sale con código != 0 lanza ToolFailed.
+
+def ffmpeg_progress(total_seconds: float, report: Callable[[float], None]) -> Callable[[str], None]
+    # Devuelve un on_line que interpreta `-progress pipe:1` (out_time_us) y reporta 0..1.
+```
+
+### `stages/base.py`
+
+```python
+Report = Callable[[str, float | None], None]    # (etapa en español, fracción 0..1 o None)
+
+@dataclass(frozen=True)
+class StageContext:
+    options: Options
+    workdir: Path                 # carpeta propia y persistente de esta etapa para este archivo
+    cancel: threading.Event
+    report: Report
+
+class Stage(Protocol):
+    name: str                                          # "clean", "upscale", "interpolate"
+    def skip_reason(self, info: MediaInfo, options: Options) -> str | None: ...
+        # None = la etapa procesa este archivo; un texto en español = se salta con ese motivo
+        # (p. ej. "las fotos solo se mejoran con --mode ai", "ya es de alta resolución",
+        # "ya tiene 60 fps o más"). Reemplaza a un accepts() booleano para que el runner
+        # pueda mostrar y registrar por qué no se procesó.
+    def output_suffix(self, info: MediaInfo) -> str: ... # ".mp4" para video, ".png" para imagen
+    def weight(self, info: MediaInfo) -> float: ...      # costo relativo estimado (segundos aprox.)
+    def run(self, src: Path, dst: Path, info: MediaInfo, ctx: StageContext) -> None: ...
+```
+
+Reglas de una etapa:
+
+- Si una etapa se salta pero otras de la cadena sí aplican, el runner pasa el archivo tal cual
+  a la siguiente etapa. Si ninguna aplica, el archivo queda como "saltado" con el motivo de la
+  primera etapa (no es un fallo).
+- Lee `src`, escribe `dst` completo. Nunca toca `src`.
+- Puede reutilizar lo que dejó en `ctx.workdir` en una corrida anterior (continuar a
+  medio archivo); el runner borra el workdir cuando el archivo termina bien.
+- Revisa `ctx.cancel` entre pasos largos y deja que `Cancelled` suba.
+- Conserva el audio original (copia si el contenedor lo admite; si no, AAC 192k) y los
+  metadatos (`-map_metadata 0`). Eso lo resuelve `encode.py`.
+
+### `stages/__init__.py`: registro de etapas
+
+```python
+def build_chain(options: Options) -> list[Stage]
+```
+
+Orden de la cadena: `clean` si `mode == "clean"`, `upscale` si `mode == "ai"`, y luego
+`interpolate` si `fps` está definido. (Escalar antes de interpolar: RIFE es mucho más
+barato que Real-ESRGAN, así que conviene que Real-ESRGAN procese menos cuadros.)
+
+Las etapas se importan de forma perezosa por nombre. Si un módulo aún no existe, se lanza
+`NotImplementedError` con un mensaje claro en español, para que `nucleo-cli` funcione y se
+pruebe antes que las etapas.
+
+### `encode.py`
+
+```python
+def video_args(options: Options) -> list[str]
+    # libx265, -crf options.crf, -preset medium, -pix_fmt yuv420p10le, -tag:v hvc1
+def audio_args(info: MediaInfo) -> list[str]
+    # -c:a copy si audio_codec ∈ {aac, mp3, ac3, eac3, opus, alac}; si no, -c:a aac -b:a 192k
+def mux_args(audio_source: Path) -> list[str]
+    # mapea el video nuevo + el audio y los metadatos del original
+```
+
+### `frames.py` (dueño: `modo-ia`)
+
+Procesa el video por **tramos** de N segundos (por defecto 10) para acotar el disco y
+poder continuar a medio archivo:
+
+```python
+@dataclass(frozen=True)
+class Chunk:
+    index: int
+    start: float
+    duration: float
+
+def plan_chunks(info: MediaInfo, seconds: float = 10.0) -> list[Chunk]
+def extract(src: Path, chunk: Chunk, out_dir: Path, ctx: StageContext) -> int   # PNG numerados; devuelve cuántos
+def assemble(frames_dir: Path, fps: float, dst: Path, ctx: StageContext) -> None # tramo de video sin audio
+def concat(parts: Sequence[Path], audio_source: Path, info: MediaInfo, dst: Path, ctx: StageContext) -> None
+def process_by_chunks(src, dst, info, ctx, transform: Callable[[Path, Path, Chunk], None], out_fps: float) -> None
+    # Para cada tramo pendiente: extrae → transform(in_dir, out_dir, chunk) → ensambla → borra PNG.
+    # Un tramo terminado deja un marcador en workdir y no se repite.
+```
+
+`interpolacion-fps` reutiliza `process_by_chunks` con otro `transform`.
+
+### `state.py`
+
+```python
+class Journal:
+    def __init__(self, root: Path, fingerprint: str): ...   # <output>/.enhance/journal.json
+    def status(self, rel: str) -> Literal["pending", "done", "failed"]: ...
+    def mark(self, rel: str, status: str, detail: str = "") -> None: ...  # escribe de forma atómica
+    def workdir(self, rel: str, stage: str) -> Path: ...    # <output>/.enhance/work/<hash(rel)>/<stage>/
+```
+
+Si `fingerprint` cambia (otras opciones), los archivos ya hechos se vuelven a procesar y el
+trabajo intermedio se descarta.
+
+### Salida
+
+```
+<output>/enhanced/
+├── <mismas subcarpetas>/<nombre>.mp4 | .png
+├── enhance.log          # una línea por archivo: estado, duración, resolución antes → después
+└── failed.md            # solo si hubo fallos: archivo y motivo
+<output>/.enhance/       # estado oculto; borrar al terminar si se quiere
+```
+
+- El archivo final se escribe primero como `<nombre>.part.<ext>` y se renombra al terminar (atómico).
+- Se copia el `mtime` del original al resultado.
+- Si el destino ya existe y el diario dice `done` con el mismo fingerprint, se salta.
+
+## Decisiones transversales
+
+- **Binarios precompilados en `vendor/`, no AUR.** La carpeta queda autocontenida y con
+  versiones fijas. `install.sh` descarga los zip oficiales de GitHub, verifica su SHA-256
+  y extrae solo lo necesario:
+  - Real-ESRGAN: `xinntao/Real-ESRGAN` release `v0.2.5.0`,
+    `realesrgan-ncnn-vulkan-20220424-ubuntu.zip` (unos 47 MB, incluye modelos).
+  - RIFE: `nihui/rife-ncnn-vulkan` release `20221029`,
+    `rife-ncnn-vulkan-20221029-ubuntu.zip` (unos 430 MB; se extrae solo `rife-v4.6`).
+- **Dependencias de Python: solo `rich`** (y `pytest` para los tests), instaladas con pacman.
+  Sin venv, sin PyTorch.
+- **Encode final con libx265 por CPU.** El encode por hardware (VAAPI) queda fuera de la v1.
+- **Límite de resolución:** el modo `ai` no produce nada mayor que 3840 px de lado
+  largo. Si `scale` lo excede, se reduce el factor y se avisa; si el original ya pasa
+  de 1920 px, se salta con el motivo "ya es de alta resolución".
+- **Texto al usuario en español; código en inglés.**
