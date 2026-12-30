@@ -31,7 +31,7 @@ def long_video(tmp_path_factory) -> Path:
 def ctx_for(tmp_path, fps=60, reports=None) -> StageContext:
     sink = reports if reports is not None else []
     return StageContext(Options(fps=fps), tmp_path / "w", threading.Event(),
-                        lambda label, fraction: sink.append((label, fraction)))
+                        sink.append)
 
 
 def frame_count(path: Path) -> int:
@@ -55,7 +55,7 @@ def test_three_chunks_with_fake_rife(monkeypatch, long_video, tmp_path):
     assert out.has_audio and out.fps == pytest.approx(60, abs=0.01)
     assert abs(frame_count(dst) - round(info.duration * 60)) <= 3
     assert abs(out.duration - info.duration) <= 1 / 60 + 0.02
-    assert any(label == "interpolando cuadros" for label, _ in reports)
+    assert any(e.step == "interpolar cuadros" for e in reports)
 
 
 @needs_ffmpeg
@@ -99,7 +99,7 @@ def test_cap_reports_notice(monkeypatch, video_progressive, tmp_path):
     info = probe.probe(video_progressive)
     itp.InterpolateStage().run(video_progressive, tmp_path / "o.mp4", info,
                                ctx_for(tmp_path, fps=240, reports=reports))
-    assert any("120" in label for label, _ in reports)
+    assert any(e.note and "120" in e.note for e in reports)
     assert probe.probe(tmp_path / "o.mp4").fps == pytest.approx(120, abs=0.01)
 
 
@@ -128,3 +128,16 @@ def test_rife_failure_gets_hint(monkeypatch, tmp_path):
     monkeypatch.setattr(itp.tools, "models_dir", lambda n: tmp_path)
     with pytest.raises(tools.ToolFailed, match="doctor"):
         itp.run_rife(tmp_path, tmp_path, 4, ctx_for(tmp_path))
+
+
+@needs_ffmpeg
+def test_events_report_output_frames_per_chunk(monkeypatch, video_progressive, tmp_path):
+    monkeypatch.setattr(itp, "run_rife", fake_rife)
+    monkeypatch.setattr(itp, "_check_installed", lambda: None)
+    events: list = []
+    info = probe.probe(video_progressive)
+    itp.InterpolateStage().run(video_progressive, tmp_path / "o.mp4", info,
+                               ctx_for(tmp_path, reports=events))
+    steps = [e for e in events if e.step == "interpolar cuadros"]
+    assert steps and steps[-1].done == steps[-1].total == 120
+    assert all(e.chunk == (1, 1) for e in steps)

@@ -27,6 +27,7 @@ class Options:
     fps: int | None = None
     crf: int = 18
     dry_run: bool = False
+    log: bool = False
 
     def __post_init__(self) -> None:
         _check("--mode", self.mode, MODES)
@@ -39,9 +40,9 @@ class Options:
             raise OptionsError("--fps debe ser un entero mayor o igual a 1.")
 
     def fingerprint(self) -> str:
-        """Stable hash of what affects the result (ignores dry_run and options the mode ignores)."""
+        """Stable hash of what affects the result (ignores dry_run, log and unused options)."""
         data = asdict(self)
-        del data["dry_run"]
+        del data["dry_run"], data["log"]
         for name in _ignored_fields(self.mode):
             del data[name]
         blob = json.dumps(data, sort_keys=True)

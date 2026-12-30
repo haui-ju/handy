@@ -157,7 +157,21 @@ def ffmpeg_progress(total_seconds: float, report: Callable[[float], None]) -> Ca
 ### `stages/base.py`
 
 ```python
-Report = Callable[[str, float | None], None]    # (etapa en español, fracción 0..1 o None)
+@dataclass(frozen=True)
+class Progress:
+    step: str                          # paso en español: "extraer cuadros", "escalar con IA"
+    fraction: float | None             # avance de la ETAPA completa, 0..1
+    chunk: tuple[int, int] | None = None            # (número desde 1, total de tramos)
+    chunk_span: tuple[float, float] | None = None   # (inicio, fin) en segundos del video
+    done: float | None = None          # unidades hechas en este paso
+    total: float | None = None
+    unit: str = "cuadros"              # "cuadros" o "s" (segundos de video, modo clean)
+    note: str | None = None            # avisos puntuales ("factor reducido a x2")
+
+Report = Callable[[Progress], None]    # la velocidad no viaja: la calculan pantalla y log
+
+class Trace(Protocol):                 # recibe cada comando externo; NullTrace no hace nada
+    def command(self, cmd: Sequence[str], seconds: float, code: int | None, tail: str) -> None: ...
 
 @dataclass(frozen=True)
 class StageContext:
@@ -165,6 +179,9 @@ class StageContext:
     workdir: Path                 # carpeta propia y persistente de esta etapa para este archivo
     cancel: threading.Event
     report: Report
+    trace: Trace = NullTrace()    # RunLog con --log
+    def run(self, cmd, on_line=None, cwd=None) -> None: ...
+        # delega en tools.run con ctx.cancel y registra comando, duración, código y cola de stderr
 
 class Stage(Protocol):
     name: str                                          # "clean", "upscale", "interpolate"
@@ -179,6 +196,9 @@ class Stage(Protocol):
 ```
 
 Reglas de una etapa:
+
+- Las etapas y `frames.py` ejecutan procesos con `ctx.run(...)`, nunca con `tools.run` directo, para
+  que el log (`--log`) vea todos los comandos.
 
 - Si una etapa se salta pero otras de la cadena sí aplican, el runner pasa el archivo tal cual
   a la siguiente etapa. Si ninguna aplica, el archivo queda como "saltado" con el motivo de la

@@ -30,9 +30,11 @@ needs_vidstab = pytest.mark.skipif(not has_vidstab(), reason="ffmpeg sin libvids
 class Recorder:
     def __init__(self) -> None:
         self.calls: list[tuple[str, float | None]] = []
+        self.events: list = []
 
-    def __call__(self, label: str, fraction: float | None) -> None:
-        self.calls.append((label, fraction))
+    def __call__(self, event) -> None:
+        self.events.append(event)
+        self.calls.append((event.step, event.fraction))
 
 
 def make_ctx(tmp_path: Path, **opts) -> tuple[StageContext, Recorder]:
@@ -85,7 +87,7 @@ def test_cancel_leaves_no_output(media_dir, tmp_path):
                     slow], check=True)
     cancel = threading.Event()
     ctx = StageContext(Options(preset="strong"), tmp_path / "work", cancel,
-                       lambda label, fraction: cancel.set())
+                       lambda event: cancel.set())
     dst = tmp_path / "out.mp4"
     with pytest.raises(tools.Cancelled):
         CleanStage().run(slow, dst, probe(slow), ctx)
@@ -133,3 +135,11 @@ def probe_stub() -> MediaInfo:
     return MediaInfo(kind="video", width=160, height=120, duration=2.0, fps=25.0,
                      frame_count=50, interlaced=False, has_audio=False, audio_codec=None,
                      rotation=0)
+
+
+def test_events_are_in_video_seconds(video_progressive, tmp_path):
+    _, info, rec, _ = clean(video_progressive, tmp_path)
+    last = rec.events[-1]
+    assert last.unit == "s" and last.chunk is None
+    assert last.total == pytest.approx(info.duration)
+    assert last.done == pytest.approx(info.duration, abs=0.2)

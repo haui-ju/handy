@@ -28,12 +28,13 @@ from pathlib import Path
 from enhancer import frames, tools
 from enhancer.options import Options
 from enhancer.probe import MediaInfo
-from enhancer.stages.base import StageContext
+from enhancer.stages.base import Progress, StageContext
 
 BINARY = "rife-ncnn-vulkan"
 MODELS_TOOL = "rife"
 MODEL = "rife-v4.6"
 MAX_FPS = 120
+STEP_INTERPOLATE = "interpolar cuadros"
 GPU_ID = "0"
 THREADS = "1:2:2"           # load:proc:save threads
 MAX_LOOKAHEAD = 8           # candidate extra frames taken from the next chunk
@@ -101,7 +102,7 @@ def rife_cmd(in_dir: Path, out_dir: Path, count: int) -> list[str | Path]:
 def run_rife(in_dir: Path, out_dir: Path, count: int, ctx: StageContext) -> None:
     """Run RIFE; a tool failure becomes a Spanish message with a hint first."""
     try:
-        tools.run(rife_cmd(in_dir, out_dir, count), cancel=ctx.cancel)
+        ctx.run(rife_cmd(in_dir, out_dir, count))
     except tools.ToolFailed as exc:
         raise tools.ToolFailed(
             "RIFE falló; ejecuta `python3 enhance.py doctor` (GPU Vulkan o memoria; "
@@ -109,11 +110,11 @@ def run_rife(in_dir: Path, out_dir: Path, count: int, ctx: StageContext) -> None
         ) from exc
 
 
-def _watch(out_dir: Path, report: Callable[[float], None], total: int,
-           stop: threading.Event) -> None:
-    last = 0.0
+def _watch(out_dir: Path, report: Callable[[int], None], stop: threading.Event) -> None:
+    """Report the number of output PNGs every second (never going backwards)."""
+    last = 0
     while not stop.wait(POLL_SECONDS):
-        last = max(last, min(1.0, frames.count_frames(out_dir) / total) if total else 0.0)
+        last = max(last, frames.count_frames(out_dir))
         report(last)
 
 
@@ -157,26 +158,30 @@ def make_transform(ctx: StageContext, src: Path, info: MediaInfo, target: int,
             extra = _add_lookahead(src, nxt, extra, in_dir, n_in + 1, ctx, fps)
         _, count = target_counts(n_in, extra, fps, target)
         keep = output_count(chunk, target)
-        _run_watched(rife, in_dir, out_dir, count, ctx, chunk.index, len(chunks))
+        _run_watched(rife, in_dir, out_dir, count, ctx, frames.Where(chunk, len(chunks)))
         _trim(out_dir, keep)
 
     return transform
 
 
 def _run_watched(rife: Rife, in_dir: Path, out_dir: Path, count: int, ctx: StageContext,
-                 index: int, total_chunks: int) -> None:
-    def report(fraction: float) -> None:
-        ctx.report("interpolando cuadros", (index + 0.9 * fraction) / total_chunks)
+                 where: frames.Where) -> None:
+    def report(counted: int) -> None:
+        fraction = min(1.0, counted / count) if count else 0.0
+        ctx.report(where.event(STEP_INTERPOLATE,
+                               (where.chunk.index + 0.9 * fraction) / where.total,
+                               min(counted, count), count))
 
+    report(0)
     stop = threading.Event()
-    watcher = threading.Thread(target=_watch, args=(out_dir, report, count, stop), daemon=True)
+    watcher = threading.Thread(target=_watch, args=(out_dir, report, stop), daemon=True)
     watcher.start()
     try:
         rife(in_dir, out_dir, count, ctx)
     finally:
         stop.set()
         watcher.join()
-    report(1.0)
+    report(count)
 
 
 class InterpolateStage:
@@ -200,7 +205,7 @@ class InterpolateStage:
             raise ValueError("La etapa interpolate necesita --fps.")
         target = effective_target(requested)
         if target != requested:
-            ctx.report(f"--fps limitado a {MAX_FPS}", None)
+            ctx.report(Progress(STEP_INTERPOLATE, None, note=f"--fps limitado a {MAX_FPS}"))
         _check_installed()
         transform = make_transform(ctx, src, info, target, run_rife)
         frames.process_by_chunks(src, dst, info, ctx, transform, float(target))

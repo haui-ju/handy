@@ -40,3 +40,8 @@ def test_fingerprint_ignores_options_of_the_other_mode():
     assert Options(mode="ai", preset="strong", stabilize=True).fingerprint() == \
         Options(mode="ai").fingerprint()
     assert Options(mode="ai", scale=4).fingerprint() != Options(mode="ai").fingerprint()
+
+
+def test_fingerprint_ignores_log():
+    assert Options().fingerprint() == Options(log=True).fingerprint()
+    assert Options(mode="ai").fingerprint() == Options(mode="ai", log=True).fingerprint()

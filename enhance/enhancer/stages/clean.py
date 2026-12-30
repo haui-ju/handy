@@ -1,13 +1,14 @@
 """Clean stage: deinterlace, denoise, sharpen and (optionally) stabilize with ffmpeg filters."""
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
 from enhancer import encode, tools
 from enhancer.options import Options
 from enhancer.probe import MediaInfo
-from enhancer.stages.base import StageContext
+from enhancer.stages.base import Progress, StageContext
 
 DEINTERLACE = "bwdif=mode=send_frame"
 SHARPEN_AFTER_STABILIZE = "unsharp=5:5:0.5:5:5:0.0"
@@ -20,6 +21,7 @@ TRF_PART_NAME = "transforms.trf.part"
 ANALYZE_SHARE = 0.4          # fraction of the progress bar used by the analysis pass
 LABEL_ANALYZE = "analizando movimiento"
 LABEL_CLEAN = "limpiando"
+SECONDS = "s"
 
 REFERENCE_PIXELS = 1920 * 1080
 STABILIZE_COST_FACTOR = 1.5
@@ -99,7 +101,7 @@ class CleanStage:
 def _require_vidstab(ctx: StageContext) -> None:
     lines: list[str] = []
     cmd = [tools.find("ffmpeg"), "-hide_banner", "-filters"]
-    tools.run(cmd, cancel=ctx.cancel, on_line=lines.append)
+    ctx.run(cmd, on_line=lines.append)
     if not any("vidstabdetect" in line for line in lines):
         raise StabilizeUnavailable(
             "Este ffmpeg no incluye libvidstab, necesaria para --stabilize. "
@@ -117,10 +119,9 @@ def _analyze(src: Path, info: MediaInfo, ctx: StageContext) -> None:
     cmd = [tools.find("ffmpeg"), "-hide_banner", "-nostdin", "-y", "-i", src.resolve(),
            "-vf", f"{DETECT_FILTER}:result={TRF_PART_NAME}", "-an",
            "-progress", "pipe:1", "-nostats", "-f", "null", "-"]
-    on_line = tools.ffmpeg_progress(
-        info.duration or 0.0, lambda f: ctx.report(LABEL_ANALYZE, f * ANALYZE_SHARE))
-    ctx.report(LABEL_ANALYZE, 0.0)
-    tools.run(cmd, cancel=ctx.cancel, on_line=on_line, cwd=ctx.workdir)
+    on_line = _seconds_progress(ctx, info, LABEL_ANALYZE, 0.0, ANALYZE_SHARE)
+    ctx.report(Progress(LABEL_ANALYZE, 0.0, unit=SECONDS, done=0.0, total=info.duration or 0.0))
+    ctx.run(cmd, on_line=on_line, cwd=ctx.workdir)
     part.rename(ctx.workdir / TRF_NAME)
 
 
@@ -134,7 +135,18 @@ def _clean_pass(src: Path, dst: Path, info: MediaInfo, ctx: StageContext,
            "-vf", build_filters(info, ctx.options, trf=trf),
            *encode.video_args(ctx.options), *encode.audio_args(info),
            "-progress", "pipe:1", "-nostats", dst.resolve()]
-    on_line = tools.ffmpeg_progress(
-        info.duration or 0.0, lambda f: ctx.report(LABEL_CLEAN, start + f * (1.0 - start)))
-    ctx.report(LABEL_CLEAN, start)
-    tools.run(cmd, cancel=ctx.cancel, on_line=on_line, cwd=ctx.workdir)
+    on_line = _seconds_progress(ctx, info, LABEL_CLEAN, start, 1.0 - start)
+    ctx.report(Progress(LABEL_CLEAN, start, unit=SECONDS, done=0.0, total=info.duration or 0.0))
+    ctx.run(cmd, on_line=on_line, cwd=ctx.workdir)
+
+
+def _seconds_progress(ctx: StageContext, info: MediaInfo, step: str, start: float,
+                      share: float) -> Callable[[str], None]:
+    """ffmpeg `-progress` callback emitting events in video seconds (`unit="s"`)."""
+    duration = info.duration or 0.0
+
+    def report(fraction: float) -> None:
+        ctx.report(Progress(step, start + fraction * share, unit=SECONDS,
+                            done=fraction * duration, total=duration))
+
+    return tools.ffmpeg_progress(duration, report)

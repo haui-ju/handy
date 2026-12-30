@@ -62,6 +62,9 @@ def build_parser() -> argparse.ArgumentParser:
                         help="calidad del encode final, 0-51, menor es mejor (por defecto 18)")
     parser.add_argument("--dry-run", action="store_true",
                         help="muestra el plan y la estimación sin procesar nada")
+    parser.add_argument("--log", action="store_true",
+                        help="escribe junto a cada resultado un <nombre>.log con tiempos, "
+                        "comandos y un resumen para analizar la velocidad")
     return parser
 
 
@@ -96,7 +99,7 @@ def _options_from(parsed: argparse.Namespace, console: Console) -> Options:
     given = {"preset": parsed.preset, "scale": parsed.scale, "model": parsed.model}
     extra = {key: value for key, value in given.items() if value is not None}
     return Options(mode=parsed.mode, stabilize=bool(parsed.stabilize), fps=parsed.fps,
-                   crf=parsed.crf, dry_run=parsed.dry_run, **extra)
+                   crf=parsed.crf, dry_run=parsed.dry_run, log=parsed.log, **extra)
 
 
 def _warn_ignored(parsed: argparse.Namespace, console: Console) -> None:

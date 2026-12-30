@@ -230,6 +230,16 @@ def check_gpu() -> CheckResult:
         return _warn("gpu", "GPU Vulkan", "La prueba con Real-ESRGAN falló", VULKAN_FIX)
 
 
+def ffmpeg_version() -> str:
+    """First line of `ffmpeg -version`, e.g. "ffmpeg version 7.1 ..."; reused by the run log."""
+    return _capture([tools.find("ffmpeg"), "-version"])[0]
+
+
+def gpu_names() -> str:
+    """Vulkan device names (or the probe result); reused by the run log."""
+    return check_gpu().detail
+
+
 CHECKS: tuple[tuple[str, str, Check], ...] = (
     ("uv", "uv", check_uv),
     ("python", "Python", check_python),

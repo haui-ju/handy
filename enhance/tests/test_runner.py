@@ -220,3 +220,69 @@ def test_sigint_sets_cancel_event_and_restores_handler(tree, tmp_path):
     assert summary.cancelled and summary.done == 0
     assert any(e[0] == "notice" for e in screen.events)
     assert signal.getsignal(signal.SIGINT) is before
+
+
+# --- --log -----------------------------------------------------------------------------------
+@pytest.fixture
+def quiet_env(monkeypatch):
+    monkeypatch.setattr(runner.runlog, "environment_lines", lambda names, options: ["env: test"])
+
+
+def test_log_is_written_next_to_the_result_only_with_flag(tree, tmp_path, quiet_env):
+    go(tree, tmp_path, FakeStage(), Options(log=True))
+    text = (out(tmp_path) / "a.log").read_text()
+    for needle in ("env: test", "comando:", "original: video 160x120", "copiando",
+                   "── resumen ──", "resultado: listo", "pico de disco", "después: 160x120"):
+        assert needle in text, needle
+    assert (out(tmp_path) / "foto.log").exists()
+    other = tmp_path / "other"
+    other.mkdir()
+    run_batch(tree, other, Options(), chain=[FakeStage()], screen=NullUI(),
+              console=Console(file=open(os.devnull, "w")))
+    assert not list(other.rglob("a.log")) and (other / "enhanced" / "enhance.log").exists()
+
+
+def test_adding_log_to_a_finished_run_skips_everything(tree, tmp_path, quiet_env):
+    go(tree, tmp_path, FakeStage())
+    stage = FakeStage()
+    summary, _ = go(tree, tmp_path, stage, Options(log=True))
+    assert stage.processed == [] and summary.skipped == 4
+    assert not list(out(tmp_path).glob("a.log"))
+
+
+def test_cancel_then_resume_gives_two_sections(tree, tmp_path, quiet_env):
+    go(tree, tmp_path, FakeStage(cancel_on=("b.mp4",)), Options(log=True),
+       cancel=threading.Event())
+    first = (out(tmp_path) / "b.log").read_text()
+    assert "resultado: detenido" in first and "── reanudación ──" not in first
+    go(tree, tmp_path, FakeStage(), Options(log=True))
+    text = (out(tmp_path) / "b.log").read_text()
+    assert text.startswith(first.splitlines()[0])
+    assert text.count("── reanudación ──") == 1
+    assert text.index("resultado: detenido") < text.index("── reanudación ──") \
+        < text.index("resultado: listo")
+
+
+def test_failure_log_ends_with_the_reason(tree, tmp_path, quiet_env):
+    go(tree, tmp_path, FakeStage(fail_on=("b.mp4",)), Options(log=True))
+    text = (out(tmp_path) / "b.log").read_text()
+    assert "resultado: falló · fallo simulado en b.mp4" in text
+    assert text.rstrip().splitlines()[-1].startswith("después:")
+    assert not (out(tmp_path) / "b.mp4").exists()
+
+
+def test_stage_commands_reach_the_log(tree, tmp_path, quiet_env):
+    class RunsCommand(FakeStage):
+        def run(self, src, dst, info, ctx):
+            ctx.run(["python3", "-c", "pass"])
+            super().run(src, dst, info, ctx)
+
+    go(tree, tmp_path, RunsCommand(), Options(log=True))
+    assert "$ python3 -c pass" in (out(tmp_path) / "a.log").read_text()
+
+
+def test_runner_gives_the_screen_file_meta_and_progress_events(tree, tmp_path):
+    _, screen = go(tree, tmp_path, FakeStage())
+    meta = screen.metas["a.mp4"]
+    assert meta.before == "160x120" and meta.device == "CPU"
+    assert all(p.step == "copiando" for p in screen.progress_events)

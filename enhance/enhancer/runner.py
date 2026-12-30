@@ -3,9 +3,10 @@ from __future__ import annotations
 
 import os
 import signal
+import sys
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
@@ -13,14 +14,15 @@ from pathlib import Path
 
 from rich.console import Console
 
-from enhancer import tools, ui
+from enhancer import frames, runlog, tools, ui
 from enhancer.discovery import OUTPUT_DIRNAME, Job, discover
 from enhancer.options import Options
 from enhancer.probe import MediaInfo, ProbeError, probe
-from enhancer.stages import build_chain
-from enhancer.stages.base import Report, Stage, StageContext
+from enhancer.runlog import MediaFacts, Outcome, RunLog
+from enhancer.stages import build_chain, clean, interpolate, upscale
+from enhancer.stages.base import NullTrace, Progress, Report, Stage, StageContext, Trace
 from enhancer.state import Journal
-from enhancer.ui import UI, PlainLog, Summary
+from enhancer.ui import UI, FileMeta, PlainLog, Summary
 
 LOG_NAME = "enhance.log"
 FAILED_NAME = "failed.md"
@@ -79,6 +81,47 @@ def _plan_one(job: Job, chain: list[Stage], options: Options) -> PlanItem:
     return PlanItem(job, info, active, None, weight=sum(s.weight(info, options) for s in active))
 
 
+def describe(item: PlanItem, options: Options) -> FileMeta:
+    """What the detailed panel shows about a file before it starts."""
+    assert item.info is not None
+    names = {s.name for s in item.stages}
+    shown = upscale.displayed(item.info)
+    after = (upscale.output_size(item.info, upscale.effective_scale(item.info, options.scale)
+                                 or options.scale) if "upscale" in names
+             else (shown.width, shown.height))
+    return FileMeta(before=f"{shown.width}x{shown.height}", after=f"{after[0]}x{after[1]}",
+                    mode=_mode_text(names, options),
+                    device="GPU (Vulkan)" if names & {"upscale", "interpolate"} else "CPU",
+                    frames=item.info.frame_count, steps=_expected_steps(item, names, options))
+
+
+def _mode_text(names: set[str], options: Options) -> str:
+    parts = []
+    if "upscale" in names:
+        parts.append(f"ai · {upscale.MODELS[options.model].name} x{options.scale}")
+    if "clean" in names:
+        parts.append(f"clean · {options.preset}" + (" + estabilizar" if options.stabilize else ""))
+    if "interpolate" in names:
+        parts.append(f"{options.fps} fps · {interpolate.MODEL}")
+    return " · ".join(parts)
+
+
+def _expected_steps(item: PlanItem, names: set[str], options: Options) -> tuple[str, ...]:
+    assert item.info is not None
+    if item.info.kind == "image":
+        return (upscale.STEP_ORIENT, upscale.STEP_SCALE) if "upscale" in names else ()
+    steps: list[str] = []
+    if "clean" in names:
+        steps += [clean.LABEL_ANALYZE] if options.stabilize else []
+        steps.append(clean.LABEL_CLEAN)
+    chunked = [frames.STEP_EXTRACT]
+    chunked += [upscale.STEP_SCALE] if "upscale" in names else []
+    chunked += [interpolate.STEP_INTERPOLATE] if "interpolate" in names else []
+    if names & {"upscale", "interpolate"}:
+        steps += [*chunked, frames.STEP_ASSEMBLE, frames.STEP_CONCAT]
+    return tuple(steps)
+
+
 def estimate_size(item: PlanItem, options: Options) -> tuple[int, int] | None:
     """Expected output resolution (D11): scaled by `--scale` only if an upscale stage runs."""
     if item.info is None or not item.runs:
@@ -96,6 +139,7 @@ def run_batch(
     screen: UI | None = None,
     console: Console | None = None,
     cancel: threading.Event | None = None,
+    argv: Sequence[str] | None = None,
 ) -> Summary:
     """Process everything under `input_path`. Raises ToolMissing/NotImplementedError early."""
     console = console or Console()
@@ -116,7 +160,8 @@ def run_batch(
     screen = screen or (ui.LiveScreen(console, len(items)) if console.is_terminal
                         else PlainLog(console))
     with _sigint_cancels(cancel, screen):
-        return _Batch(items, options, journal, screen, cancel, output_root).run()
+        return _Batch(items, options, journal, screen, cancel, output_root,
+                      list(sys.argv if argv is None else argv)).run()
 
 
 @contextmanager
@@ -142,7 +187,12 @@ class _Batch:
     """One run over a planned list of files."""
 
     def __init__(self, items: list[PlanItem], options: Options, journal: Journal,
-                 screen: UI, cancel: threading.Event, output_root: Path) -> None:
+                 screen: UI, cancel: threading.Event, output_root: Path,
+                 argv: list[str] | None = None) -> None:
+        self.argv = argv or []
+        self.environment: list[str] | None = None      # computed once, only with --log
+        self.peak_disk = 0
+        self._disk_key: tuple | None = None
         self.items, self.options, self.journal = items, options, journal
         self.screen, self.cancel = screen, cancel
         self.enhanced = output_root / OUTPUT_DIRNAME
@@ -182,26 +232,53 @@ class _Batch:
         if self.journal.status(rel) == "done" and item.job.dst.exists():
             self._finish(item, "skipped", "ya estaba hecho", log=False)
             return True
-        self.screen.start_file(rel)
+        log = self._open_log(item)
+        self.screen.start_file(rel, describe(item, self.options))
         started = time.monotonic()
         try:
-            self._run_chain(item)
+            self._run_chain(item, log)
         except tools.Cancelled:
             self._discard_part(item.job.dst)
+            self._close_log(item, log, "detenido", "Ctrl+C: el avance quedó guardado")
             self.screen.finish_file(rel, "cancelled", "")
             return False
         except Exception as exc:
+            self._discard_part(item.job.dst)
+            self._close_log(item, log, "falló", _first_line(exc))
             if isinstance(exc, tools.ToolMissing):
                 raise
-            self._discard_part(item.job.dst)
             self._finish(item, "failed", _first_line(exc))
             return True
         self.done_weight += item.weight
         self.eta.record(item.weight, time.monotonic() - started)
+        self._close_log(item, log, "listo", "")
         self._finish(item, "done", "", seconds=time.monotonic() - started)
         return True
 
-    def _run_chain(self, item: PlanItem) -> None:
+    def _open_log(self, item: PlanItem) -> RunLog | None:
+        """Start the `--log` file next to the result (appending when the run is resumed)."""
+        self.peak_disk, self._disk_key = 0, None
+        if not self.options.log or item.info is None:
+            return None
+        if self.environment is None:
+            self.environment = runlog.environment_lines([s.name for s in item.stages],
+                                                        self.options)
+        log = RunLog(item.job.dst.with_suffix(".log"))
+        facts = _facts(item.job.src, item.info)
+        log.begin(runlog.header_lines(self.argv, self.options, item.info, facts,
+                                      self.environment, datetime.now()),
+                  resumed=self.journal.has_work(item.job.rel))
+        return log
+
+    def _close_log(self, item: PlanItem, log: RunLog | None, status: str, detail: str) -> None:
+        if log is None or item.info is None:
+            return
+        after = _facts_of_result(item.job.dst) if status == "listo" else None
+        log.finish(Outcome(status, detail, item.weight, self.peak_disk,
+                           _facts(item.job.src, item.info), after,
+                           frames=item.info.frame_count, duration=item.info.duration))
+
+    def _run_chain(self, item: PlanItem, log: RunLog | None = None) -> None:
         job, current, info = item.job, item.job.src, item.info
         assert info is not None
         last = len(item.stages) - 1
@@ -209,8 +286,9 @@ class _Batch:
             target = (_part_path(job.dst) if index == last
                       else self._intermediate(job, index, stage, info))
             target.parent.mkdir(parents=True, exist_ok=True)
+            trace: Trace = log if log is not None else NullTrace()
             ctx = StageContext(self.options, self.journal.workdir(job.rel, stage.name),
-                               self.cancel, self._reporter(item))
+                               self.cancel, self._reporter(item, log), trace)
             stage.run(current, target, info, ctx)
             current = target
             if index < last:
@@ -224,14 +302,26 @@ class _Batch:
     def _intermediate(self, job: Job, index: int, stage: Stage, info: MediaInfo) -> Path:
         return self.journal.workdir(job.rel, "chain") / f"inter_{index}{stage.output_suffix(info)}"
 
-    def _reporter(self, item: PlanItem) -> Report:
-        def report(label: str, fraction: float | None) -> None:
-            self.screen.report(item.job.rel, label, fraction)
-            active = (fraction or 0.0) * item.weight
+    def _reporter(self, item: PlanItem, log: RunLog | None = None) -> Report:
+        def report(event: Progress) -> None:
+            self.screen.report(item.job.rel, event)
+            if log is not None:
+                log.progress(event)
+            if event.note:
+                return
+            self._sample_disk(item, event)
+            active = (event.fraction or 0.0) * item.weight
             progress = (self.done_weight + active) / self.total_weight
             pending = max(0.0, self.total_weight - self.done_weight - active)
             self.screen.progress(min(1.0, progress), self.eta.remaining(pending))
         return report
+
+    def _sample_disk(self, item: PlanItem, event: Progress) -> None:
+        """Measure the work folder whenever the step or chunk changes (no extra thread)."""
+        key = (event.chunk, event.step)
+        if key != self._disk_key:
+            self._disk_key = key
+            self.peak_disk = max(self.peak_disk, self.journal.work_size(item.job.rel))
 
     def _finish(self, item: PlanItem, status: str, detail: str, *, seconds: float = 0.0,
                 log: bool = True) -> None:
@@ -269,6 +359,19 @@ class _Batch:
     @staticmethod
     def _discard_part(dst: Path) -> None:
         _part_path(dst).unlink(missing_ok=True)
+
+
+def _facts(path: Path, info: MediaInfo) -> MediaFacts:
+    size = path.stat().st_size
+    bitrate = size * 8 / info.duration if info.duration else None
+    return MediaFacts(info.width, info.height, size, bitrate)
+
+
+def _facts_of_result(path: Path) -> MediaFacts | None:
+    try:
+        return _facts(path, probe(path))
+    except (ProbeError, OSError):
+        return None
 
 
 def _part_path(dst: Path) -> Path:

@@ -39,6 +39,21 @@ class Journal:
         path.mkdir(parents=True, exist_ok=True)
         return path
 
+    def has_work(self, rel: str) -> bool:
+        """True when an earlier run left work for this file (it was interrupted or failed)."""
+        return self._file_work(rel).is_dir()
+
+    def work_size(self, rel: str) -> int:
+        """Bytes currently used by the work folders of one file."""
+        root = self._file_work(rel)
+        total = 0
+        for path in root.rglob("*"):
+            try:
+                total += path.stat().st_size if path.is_file() else 0
+            except OSError:
+                pass       # a frame deleted while walking
+        return total
+
     def clear_work(self, rel: str) -> None:
         """Remove every stage folder of one file (called when it finishes well)."""
         shutil.rmtree(self._file_work(rel), ignore_errors=True)

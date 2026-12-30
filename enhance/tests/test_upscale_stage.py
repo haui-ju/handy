@@ -110,3 +110,38 @@ def test_cmd_and_progress_fraction(monkeypatch):
     assert cmd[cmd.index("-s") + 1] == "3" and cmd[cmd.index("-j") + 1] == upscale.THREADS
     assert upscale.progress_fraction(5, 10) == 0.5 and upscale.progress_fraction(0, 0) == 0.0
     assert upscale.progress_fraction(12, 10) == 1.0
+
+
+@needs_ffmpeg
+def test_events_progress_up_to_total_per_chunk_and_commands_are_traced(
+        monkeypatch, video_progressive, tmp_path):
+    fake_binary(monkeypatch)
+    events: list = []
+    commands: list = []
+
+    class Spy:
+        def command(self, cmd, seconds, code, tail):
+            commands.append((cmd[0], code))
+
+    ctx = StageContext(Options(mode="ai"), tmp_path / "w", threading.Event(), events.append, Spy())
+    UpscaleStage().run(video_progressive, tmp_path / "o.mp4", probe.probe(video_progressive), ctx)
+    scale = [e for e in events if e.step == "escalar con IA"]
+    assert scale[0].done == 0 and scale[-1].done == scale[-1].total == 50
+    assert all(e.chunk == (1, 1) and e.unit == "cuadros" for e in scale)
+    assert [d for d in (e.done for e in scale)] == sorted(e.done for e in scale)
+    assert any(c.endswith("realesrgan-ncnn-vulkan") and code == 0 for c, code in commands)
+    assert any(c.endswith("ffmpeg") for c, _ in commands)
+
+
+@needs_ffmpeg
+def test_reduced_factor_is_a_note(monkeypatch, media_dir, tmp_path):
+    fake_binary(monkeypatch)
+    src = media_dir / "wide.png"
+    tools.run([tools.find("ffmpeg"), "-v", "error", "-y", "-f", "lavfi", "-i",
+               "testsrc=s=1600x100:d=1", "-frames:v", "1", src], cancel=threading.Event())
+    events: list = []
+    ctx = StageContext(Options(mode="ai", scale=4), tmp_path / "w", threading.Event(),
+                       events.append)
+    UpscaleStage().run(src, tmp_path / "o.png", probe.probe(src), ctx)
+    assert any(e.note and "x2" in e.note for e in events)
+    assert [e.step for e in events if not e.note] == ["orientar imagen", "escalar con IA"]

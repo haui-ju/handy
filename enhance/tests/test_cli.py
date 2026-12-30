@@ -47,6 +47,11 @@ def test_all_options_are_parsed(captured, inp, tmp_path, capsys):
                                   dry_run=True)
 
 
+def test_log_flag_is_parsed(captured, inp, tmp_path):
+    assert cli.main([str(inp), str(tmp_path / "o"), "--log"]) == 0
+    assert captured == [Options(log=True)]
+
+
 @pytest.mark.parametrize("extra", [["--crf", "60"], ["--mode", "ai", "--scale", "5"],
                                    ["--fps", "0"], ["--preset", "huge"]])
 def test_out_of_range_values_exit_2_with_spanish_message(captured, inp, tmp_path, capsys, extra):
@@ -138,7 +143,7 @@ def test_help_is_in_spanish(capsys):
     assert exc.value.code == 0
     out = capsys.readouterr().out
     for flag in ("--mode", "--preset", "--stabilize", "--scale", "--model", "--fps", "--crf",
-                 "--dry-run"):
+                 "--dry-run", "--log"):
         assert flag in out
     assert "opciones" in out and "options:" not in out
 

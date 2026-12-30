@@ -9,10 +9,12 @@ from pathlib import Path
 from enhancer import frames, tools
 from enhancer.options import Options
 from enhancer.probe import MediaInfo
-from enhancer.stages.base import StageContext
+from enhancer.stages.base import Progress, StageContext
 
 BINARY = "realesrgan-ncnn-vulkan"
 MODELS_TOOL = "realesrgan"
+STEP_SCALE = "escalar con IA"
+STEP_ORIENT = "orientar imagen"
 GPU_ID = "0"
 THREADS = "1:2:2"           # load:proc:save threads; lower if the iGPU runs out of memory
 TILE = "0"                  # 0 = auto; try 256 or 128 if Vulkan fails with memory errors
@@ -87,18 +89,18 @@ def progress_fraction(counted: int, total: int) -> float:
     return min(1.0, counted / total) if total else 0.0
 
 
-def _watch(out_dir: Path, report: Callable[[float], None], total: int,
-           stop: threading.Event) -> None:
-    last = 0.0
+def _watch(out_dir: Path, report: Callable[[int], None], stop: threading.Event) -> None:
+    """Report the number of output PNGs every second (never going backwards)."""
+    last = 0
     while not stop.wait(POLL_SECONDS):
-        last = max(last, progress_fraction(frames.count_frames(out_dir), total))
+        last = max(last, frames.count_frames(out_dir))
         report(last)
 
 
 def _run_binary(cmd: list[str | Path], ctx: StageContext) -> None:
     """Run Real-ESRGAN; a tool failure becomes a one-line Spanish message first."""
     try:
-        tools.run(cmd, cancel=ctx.cancel)
+        ctx.run(cmd)
     except tools.ToolFailed as exc:
         raise tools.ToolFailed(
             "Real-ESRGAN falló; ejecuta `python3 enhance.py doctor` (GPU Vulkan o memoria; "
@@ -130,7 +132,8 @@ class UpscaleStage:
         if scale is None:
             raise ValueError("Ya es de alta resolución; no se puede escalar con IA.")
         if scale != ctx.options.scale:
-            ctx.report(f"factor reducido a x{scale} (límite {MAX_SIDE} px)", None)
+            ctx.report(Progress(STEP_SCALE, None,
+                                note=f"factor reducido a x{scale} (límite {MAX_SIDE} px)"))
         spec = MODELS[ctx.options.model]
         if info.kind == "image":
             self._run_image(src, dst, info, ctx, spec, scale)
@@ -148,17 +151,16 @@ class UpscaleStage:
         ctx.workdir.mkdir(parents=True, exist_ok=True)
         upright, raw = ctx.workdir / "upright.png", ctx.workdir / "scaled.png"
         ffmpeg = tools.find("ffmpeg")
-        ctx.report("orientando imagen", None)
-        tools.run([ffmpeg, "-v", "error", "-nostdin", "-y", "-i", src, "-frames:v", "1", upright],
-                  cancel=ctx.cancel)
-        ctx.report("escalando con IA", None)
+        ctx.report(Progress(STEP_ORIENT, None))
+        ctx.run([ffmpeg, "-v", "error", "-nostdin", "-y", "-i", src, "-frames:v", "1", upright])
+        ctx.report(Progress(STEP_SCALE, None))
         _run_binary(realesrgan_cmd(upright, raw, spec, native_scale(spec, scale)), ctx)
         reduction = downscale_filter(info, spec, scale)
         if reduction is None:
             raw.replace(dst)
             return
-        tools.run([ffmpeg, "-v", "error", "-nostdin", "-y", "-i", raw, "-vf", reduction,
-                   "-frames:v", "1", dst], cancel=ctx.cancel)
+        ctx.run([ffmpeg, "-v", "error", "-nostdin", "-y", "-i", raw, "-vf", reduction,
+                 "-frames:v", "1", dst])
 
 
 def _make_transform(ctx: StageContext, spec: ModelSpec, scale: int,
@@ -166,17 +168,22 @@ def _make_transform(ctx: StageContext, spec: ModelSpec, scale: int,
     def transform(in_dir: Path, out_dir: Path, chunk: frames.Chunk) -> None:
         total = frames.count_frames(in_dir)
 
-        def report(fraction: float) -> None:
-            ctx.report("escalando con IA", (chunk.index + 0.9 * fraction) / total_chunks)
+        where = frames.Where(chunk, total_chunks)
 
+        def report(counted: int) -> None:
+            fraction = progress_fraction(counted, total)
+            ctx.report(where.event(STEP_SCALE, (chunk.index + 0.9 * fraction) / total_chunks,
+                                   min(counted, total), total))
+
+        report(0)
         stop = threading.Event()
-        watcher = threading.Thread(target=_watch, args=(out_dir, report, total, stop), daemon=True)
+        watcher = threading.Thread(target=_watch, args=(out_dir, report, stop), daemon=True)
         watcher.start()
         try:
             _run_binary(realesrgan_cmd(in_dir, out_dir, spec, native_scale(spec, scale)), ctx)
         finally:
             stop.set()
             watcher.join()
-        report(1.0)
+        report(total)
 
     return transform

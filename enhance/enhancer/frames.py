@@ -19,11 +19,15 @@ from pathlib import Path
 
 from enhancer import encode, tools
 from enhancer.probe import MediaInfo
-from enhancer.stages.base import StageContext
+from enhancer.stages.base import Progress, StageContext
 
 CHUNK_SECONDS = 10.0
 FRAME_PATTERN = "frame_%06d.png"
 SEEK_MARGIN = 0.25          # fraction of a frame subtracted from -ss so the first frame is kept
+
+STEP_EXTRACT = "extraer cuadros"
+STEP_ASSEMBLE = "armar tramo"
+STEP_CONCAT = "unir tramos y audio"
 
 Transform = Callable[[Path, Path, "Chunk"], None]
 
@@ -66,7 +70,7 @@ def extract(src: Path, chunk: Chunk, out_dir: Path, ctx: StageContext, *, fps: f
     cmd = [tools.find("ffmpeg"), "-v", "error", "-nostdin", "-y", "-ss", f"{seek:.6f}",
            "-i", src, "-an", "-sn", "-vf", f"fps={rate(fps)}", "-fps_mode", "cfr",
            "-frames:v", str(count), "-start_number", "1", out_dir / FRAME_PATTERN]
-    tools.run(cmd, cancel=ctx.cancel)
+    ctx.run(cmd)
     return count_frames(out_dir)
 
 
@@ -83,7 +87,7 @@ def assemble(frames_dir: Path, fps: float, dst: Path, ctx: StageContext,
     cmd = [tools.find("ffmpeg"), "-v", "error", "-nostdin", "-y", "-framerate", rate(fps),
            "-i", frames_dir / FRAME_PATTERN, "-vf", chain, "-an",
            *encode.video_args(ctx.options), "-r", rate(fps), "-metadata:s:v", "rotate=0", tmp]
-    tools.run(cmd, cancel=ctx.cancel)
+    ctx.run(cmd)
     tmp.replace(dst)
 
 
@@ -96,7 +100,7 @@ def concat(parts: Sequence[Path], audio_source: Path, info: MediaInfo, dst: Path
         cmd = [tools.find("ffmpeg"), "-v", "error", "-nostdin", "-y",
                "-f", "concat", "-safe", "0", "-i", listing,
                *encode.mux_args(audio_source), "-c:v", "copy", *encode.audio_args(info), dst]
-        tools.run(cmd, cancel=ctx.cancel)
+        ctx.run(cmd)
     finally:
         listing.unlink(missing_ok=True)
 
@@ -118,7 +122,7 @@ def process_by_chunks(src: Path, dst: Path, info: MediaInfo, ctx: StageContext,
             continue
         _run_chunk(src, chunk, part, len(chunks), ctx, transform, fps, out_fps, video_filter)
     _check_cancel(ctx)
-    ctx.report("uniendo tramos", 1.0)
+    ctx.report(Progress(STEP_CONCAT, 1.0))
     concat(parts, src, info, dst, ctx)
 
 
@@ -130,16 +134,33 @@ def _run_chunk(src: Path, chunk: Chunk, part: Path, total: int, ctx: StageContex
     _reset(work, part)
     in_dir.mkdir(parents=True)
     out_dir.mkdir()
-    ctx.report("extrayendo cuadros", chunk.index / total)
-    extract(src, chunk, in_dir, ctx, fps=fps)
+    where = Where(chunk, total)
+    expected = frame_span(chunk, fps)[1]
+    ctx.report(where.event(STEP_EXTRACT, chunk.index / total, 0, expected))
+    extracted = extract(src, chunk, in_dir, ctx, fps=fps)
+    ctx.report(where.event(STEP_EXTRACT, (chunk.index + 0.05) / total, extracted, extracted))
     _check_cancel(ctx)
     transform(in_dir, out_dir, chunk)
     _check_cancel(ctx)
-    ctx.report("armando video", (chunk.index + 0.9) / total)
+    produced = count_frames(out_dir)
+    ctx.report(where.event(STEP_ASSEMBLE, (chunk.index + 0.9) / total, 0, produced))
     assemble(out_dir, out_fps, part, ctx, video_filter)
     shutil.rmtree(work)
     _done_marker(part).touch()
-    ctx.report("armando video", (chunk.index + 1) / total)
+    ctx.report(where.event(STEP_ASSEMBLE, (chunk.index + 1) / total, produced, produced))
+
+
+@dataclass(frozen=True)
+class Where:
+    """Position of a chunk in the video, to build its progress events."""
+
+    chunk: Chunk
+    total: int
+
+    def event(self, step: str, fraction: float, done: int, total: int) -> Progress:
+        span = (self.chunk.start, self.chunk.start + self.chunk.duration)
+        return Progress(step, fraction, chunk=(self.chunk.index + 1, self.total),
+                        chunk_span=span, done=done, total=total)
 
 
 def _part_path(workdir: Path, chunk: Chunk) -> Path:

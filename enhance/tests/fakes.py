@@ -7,7 +7,7 @@ from pathlib import Path
 
 from enhancer.options import Options
 from enhancer.probe import MediaInfo
-from enhancer.stages.base import StageContext
+from enhancer.stages.base import Progress, StageContext
 from enhancer.tools import Cancelled
 from enhancer.ui import Summary
 
@@ -39,7 +39,7 @@ class FakeStage:
 
     def run(self, src: Path, dst: Path, info: MediaInfo, ctx: StageContext) -> None:
         self.sources.append(src)
-        ctx.report("copiando", 0.5)
+        ctx.report(Progress("copiando", 0.5))
         if src.name in self.fail_on:
             raise RuntimeError(f"fallo simulado en {src.name}")
         if src.name in self.cancel_on:
@@ -48,7 +48,7 @@ class FakeStage:
             raise Cancelled()
         shutil.copyfile(src, dst)
         self.processed.append(src.name)
-        ctx.report("copiando", 1.0)
+        ctx.report(Progress("copiando", 1.0))
 
 
 class NullUI:
@@ -58,11 +58,15 @@ class NullUI:
         self.events: list[tuple] = []
         self.summary: Summary | None = None
 
-    def start_file(self, name: str) -> None:
+    def start_file(self, name: str, meta=None) -> None:
         self.events.append(("start", name))
+        self.metas: dict = getattr(self, "metas", {})
+        self.metas[name] = meta
 
-    def report(self, name: str, label: str, fraction: float | None) -> None:
-        self.events.append(("report", name, label, fraction))
+    def report(self, name: str, progress: Progress) -> None:
+        self.events.append(("report", name, progress.step, progress.fraction))
+        self.progress_events = getattr(self, "progress_events", [])
+        self.progress_events.append(progress)
 
     def progress(self, fraction: float, eta_seconds: float | None) -> None:
         self.events.append(("progress", fraction, eta_seconds))

@@ -12,7 +12,7 @@ pytestmark = needs_ffmpeg
 def make_ctx(workdir: Path, reports: list | None = None, cancel=None) -> StageContext:
     sink = reports if reports is not None else []
     return StageContext(Options(mode="ai"), workdir, cancel or threading.Event(),
-                        lambda label, fraction: sink.append((label, fraction)))
+                        sink.append)
 
 
 def copy_transform(in_dir: Path, out_dir: Path, chunk) -> None:
@@ -70,8 +70,28 @@ def test_progress_is_monotonic(video_progressive, tmp_path):
     reports: list = []
     frames.process_by_chunks(video_progressive, tmp_path / "o.mp4", info,
                              make_ctx(tmp_path / "w", reports), copy_transform, info.fps)
-    values = [f for _, f in reports if f is not None]
+    values = [e.fraction for e in reports if e.fraction is not None]
     assert values == sorted(values)
-    assert {"extrayendo cuadros", "armando video"} <= {label for label, _ in reports}
+    assert {"extraer cuadros", "armar tramo", "unir tramos y audio"} <= {e.step for e in reports}
 
 
+
+
+def test_events_number_chunks_spans_and_frames(tmp_path_factory):
+    from tests.conftest import _ffmpeg
+    src = tmp_path_factory.mktemp("long") / "long.mp4"
+    _ffmpeg("-f", "lavfi", "-i", "testsrc=s=64x48:r=25:d=25", "-c:v", "libx264", src)
+    info = probe.probe(src)
+    events: list = []
+    frames.process_by_chunks(src, tmp_path_factory.mktemp("o") / "o.mp4", info,
+                             make_ctx(tmp_path_factory.mktemp("w"), events), copy_transform,
+                             info.fps)
+    chunked = [e for e in events if e.chunk]
+    assert sorted({e.chunk for e in chunked}) == [(1, 3), (2, 3), (3, 3)]
+    spans = {e.chunk: e.chunk_span for e in chunked}
+    assert spans == {(1, 3): (0.0, 10.0), (2, 3): (10.0, 20.0), (3, 3): (20.0, 25.0)}
+    extracted = {e.chunk: e.total for e in chunked if e.step == "extraer cuadros"}
+    assert sum(extracted.values()) == 625
+    for e in chunked:
+        assert e.done is not None and e.done <= e.total
+    assert events[-1].step == "unir tramos y audio"

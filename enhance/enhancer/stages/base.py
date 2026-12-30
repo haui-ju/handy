@@ -1,16 +1,51 @@
 """Stage contract shared by every processing step of the chain."""
 from __future__ import annotations
 
+import re
 import threading
-from collections.abc import Callable
-from dataclasses import dataclass
+import time
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol
 
+from enhancer import tools
 from enhancer.options import Options
 from enhancer.probe import MediaInfo
 
-Report = Callable[[str, float | None], None]    # (stage label in Spanish, fraction 0..1 or None)
+_EXIT_CODE = re.compile(r"\(código (-?\d+)\)")
+
+
+@dataclass(frozen=True)
+class Progress:
+    """One structured progress event; consumers (screen, log) compute speed from `done`."""
+
+    step: str                                       # Spanish step name: "extraer cuadros", ...
+    fraction: float | None                          # progress of the WHOLE stage, 0..1
+    chunk: tuple[int, int] | None = None            # (number from 1, total chunks)
+    chunk_span: tuple[float, float] | None = None   # (start, end) seconds of the chunk
+    done: float | None = None                       # units done in this step
+    total: float | None = None
+    unit: str = "cuadros"                           # "cuadros" or "s" (video seconds, clean)
+    note: str | None = None                         # one-off notices ("factor reducido a x2")
+
+
+Report = Callable[[Progress], None]
+
+
+class Trace(Protocol):
+    """Receives every external command a stage runs."""
+
+    def command(self, cmd: Sequence[str], seconds: float, code: int | None, tail: str) -> None:
+        """`code` is None when the command was cancelled; `tail` is stderr tail on failure."""
+        ...
+
+
+class NullTrace:
+    """Trace that records nothing (used without --log)."""
+
+    def command(self, cmd: Sequence[str], seconds: float, code: int | None, tail: str) -> None:
+        pass
 
 
 @dataclass(frozen=True)
@@ -19,6 +54,31 @@ class StageContext:
     workdir: Path                 # persistent folder owned by this stage for this file
     cancel: threading.Event
     report: Report
+    trace: Trace = field(default_factory=NullTrace)
+
+    def run(self, cmd: Sequence[str | Path], on_line: Callable[[str], None] | None = None,
+            cwd: Path | None = None) -> None:
+        """Run a command with `cancel`, recording it in `trace` (the only door to tools)."""
+        args = [str(c) for c in cmd]
+        started = time.monotonic()
+        code: int | None = 0
+        tail = ""
+        try:
+            tools.run(cmd, cancel=self.cancel, on_line=on_line, cwd=cwd)
+        except tools.Cancelled:
+            code, tail = None, "cancelado"
+            raise
+        except tools.ToolFailed as exc:
+            code, tail = _failure_details(str(exc))
+            raise
+        finally:
+            self.trace.command(args, time.monotonic() - started, code, tail)
+
+
+def _failure_details(message: str) -> tuple[int, str]:
+    head, _, tail = message.partition("\n")
+    match = _EXIT_CODE.search(head)
+    return (int(match.group(1)) if match else 1), tail or head
 
 
 class Stage(Protocol):

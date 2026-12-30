@@ -34,6 +34,7 @@ uv run enhance.py --help
 | `--fps` | entero, p. ej. `60` | sin cambio |
 | `--crf` | 0–51, calidad del encode final (menor es mejor) | `18` |
 | `--dry-run` | bandera | apagado |
+| `--log` | bandera, escribe `<nombre>.log` junto a cada resultado | apagado |
 
 Las opciones que no corresponden al modo elegido se ignoran con un aviso.
 
@@ -45,6 +46,7 @@ Códigos de salida: `0` todo bien, `1` hubo archivos fallidos, `2` argumentos in
 ```
 <salida>/enhanced/
 ├── <mismas subcarpetas>/<nombre>.mp4 | .png
+├── <nombre>.log    # solo con --log: tiempos, comandos y resumen de cada archivo
 ├── enhance.log     # una línea por archivo: estado, duración, resolución antes -> después
 └── failed.md       # solo si hubo fallos: archivo y motivo
 <salida>/.enhance/  # estado oculto para continuar; se puede borrar al terminar
@@ -52,6 +54,70 @@ Códigos de salida: `0` todo bien, `1` hubo archivos fallidos, `2` argumentos in
 
 Cada resultado se escribe como `<nombre>.part.<ext>` y se renombra al terminar, así que nunca
 queda un archivo incompleto con el nombre final. El resultado conserva la fecha del original.
+
+## Progreso detallado y `--log`
+
+Mientras procesa en una terminal, el archivo en curso muestra un panel con la resolución antes y
+después, el modo (modelo o preset) y el dispositivo (GPU o CPU), el tramo actual con su rango
+de tiempo, los pasos del tramo (los terminados con ✔ y el actual con `cuadro X / Y`, velocidad y
+tiempo restante del paso) y el avance global en tramos y cuadros. La velocidad sale de los
+últimos ~10 s; al empezar un paso dice `calculando…`. En el modo clean la velocidad se muestra
+como múltiplo del tiempo real (`1,8× tiempo real`). Si la salida no es una terminal se escribe
+una línea por cambio de paso o de tramo, nunca una por cuadro.
+
+Con `--log` cada resultado trae al lado un `<nombre>.log` de texto: encabezado (comando, opciones,
+versiones, GPU y datos del original), la línea de tiempo de pasos y comandos (con duración y
+código de salida; si uno falla, la cola de su stderr) y un resumen final. Si cortas con Ctrl+C
+y repites el comando, el log agrega una sección `── reanudación ──` en vez de borrarse. Agregar
+`--log` a una corrida ya terminada no reprocesa nada.
+
+```bash
+uv run enhance.py video.mp4 salida --mode ai --log
+```
+
+Ejemplo real (un recorte de 10 s, 576x1024, `--mode ai`, recortado en el ancho):
+
+```
+── línea de tiempo ──
+[23:39:52]   $ /usr/bin/ffmpeg -v error -nostdin -y -ss 0.000000 -i /tmp/claude-1000/enh-log/in/cut10.mp4 -an -sn -vf fps=299/10 -fps_mode cfr -frames…
+[23:39:52] tramo 1/1 (0:00–0:10) · extraer cuadros · 3.4 s (inicio 23:39:49) · 299 cuadros · 88.76 cuadros/s
+[23:45:04]   $ /home/fer/Docs/@fer/handy/enhance/vendor/bin/realesrgan-ncnn-vulkan -i /tmp/claude-1000/enh-log/ai/.enhance/work/45a0f70f822125b9/upsca…
+[23:45:04] tramo 1/1 (0:00–0:10) · escalar con IA · 312.4 s (inicio 23:39:52) · 299 cuadros · 0.96 cuadros/s
+[23:45:31]   $ /usr/bin/ffmpeg -v error -nostdin -y -framerate 299/10 -i /tmp/claude-1000/enh-log/ai/.enhance/work/45a0f70f822125b9/upscale/chunks/0/o…
+[23:45:31] tramo 1/1 (0:00–0:10) · armar tramo · 26.5 s (inicio 23:45:04) · 299 cuadros · 11.26 cuadros/s
+[23:45:31]   $ /usr/bin/ffmpeg -v error -nostdin -y -f concat -safe 0 -i /tmp/claude-1000/enh-log/ai/enhanced/cut10.part.concat.txt -i /tmp/claude-100…
+[23:45:31] unir tramos y audio · 0.2 s (inicio 23:45:31)
+
+── resumen ──
+resultado: listo
+tiempo total: 342.5 s (5:42)
+reparto del tiempo por paso:
+  IA             312.4 s   91.2 %
+  codificar       26.5 s    7.8 %
+  extraer          3.4 s    1.0 %
+  unir             0.2 s    0.1 %
+  otros            0.0 s    0.0 %
+velocidad efectiva (IA): 0.96 cuadros/s
+velocidad global: 0.87 cuadros/s del original
+velocidad global: 0.03 × tiempo real
+estimado: 476 s · real: 342 s (real/estimado 0.72)
+pico de disco de trabajo: 1.2 GB
+antes:   576x1024 · 2.0 MB · 1.66 Mb/s
+después: 1152x2048 · 7.3 MB · 6.11 Mb/s
+```
+
+Cómo leer el resumen para decidir qué mejorar:
+
+- **Reparto del tiempo por paso**: ataca primero el que tenga más porcentaje. Si domina `IA`,
+  el cuello de botella es la GPU (prueba `--model fast`, menos `--scale` o menos resolución);
+  si domina `codificar` o `limpiar`, es CPU (un `--crf` más alto o un preset más liviano);
+  `extraer` y `unir` altos apuntan al disco.
+- **Estimado contra real**: un cociente lejos de 1 indica que los factores de costo de
+  `--dry-run` están desajustados para tu equipo.
+- **Velocidad efectiva**: cuadros por segundo del paso de IA; compárala entre corridas al
+  cambiar opciones.
+- **Pico de disco**: espacio de trabajo que necesita un tramo; en videos largos no crece.
+- **Antes y después**: tamaño y bitrate del resultado frente al original.
 
 ## Interrumpir y continuar
 
