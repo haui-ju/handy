@@ -14,6 +14,7 @@ PRESETS = ("light", "medium", "strong")
 SCALES = (2, 3, 4)
 MODELS = ("fast", "quality")
 CRF_RANGE = (0, 51)
+ENCODERS = ("auto", "hw", "cpu")
 
 
 class OptionsError(ValueError):
@@ -29,6 +30,7 @@ class Options:
     model: Literal["fast", "quality"] = "fast"
     fps: int | None = None
     crf: int = 18
+    encoder: Literal["auto", "hw", "cpu"] = "auto"
     dry_run: bool = False
     log: bool = False
     filter_name: str | None = None
@@ -48,6 +50,7 @@ class Options:
         _check("--preset", self.preset, PRESETS)
         _check("--scale", self.scale, SCALES)
         _check("--model", self.model, MODELS)
+        _check("--codificador", self.encoder, ENCODERS)
         if not CRF_RANGE[0] <= self.crf <= CRF_RANGE[1]:
             raise OptionsError(f"--crf debe estar entre {CRF_RANGE[0]} y {CRF_RANGE[1]}.")
         if self.fps is not None and self.fps < 1:
@@ -66,6 +69,7 @@ class Options:
         """
         data = asdict(self)
         data["stabilize"] = self.stabilize or False       # keeps the hash of unstabilized runs
+        data["encoder"] = _effective_encoder(self)        # auto -> hw invalidates cpu results
         del data["dry_run"], data["log"], data["filter_name"], data["filter_grade"]
         if self.has_filter:
             assert self.filter_grade is not None
@@ -74,6 +78,11 @@ class Options:
             del data[name]
         blob = json.dumps(data, sort_keys=True)
         return hashlib.sha256(blob.encode()).hexdigest()[:16]
+
+
+def _effective_encoder(options: Options) -> str:
+    from enhancer import encode  # lazy: encode imports this module
+    return encode.backend(options)
 
 
 def _ignored_fields(mode: str) -> tuple[str, ...]:

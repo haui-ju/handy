@@ -14,7 +14,7 @@ from pathlib import Path
 
 from rich.console import Console
 
-from enhancer import calibration, frames, runlog, stabilize, tools, ui
+from enhancer import calibration, encode, frames, runlog, stabilize, tools, ui
 from enhancer.discovery import OUTPUT_DIRNAME, Job, discover
 from enhancer.grading import Measured, Share, measure
 from enhancer.options import Options
@@ -133,6 +133,7 @@ def _mode_text(names: set[str], options: Options, absorbed: bool = False) -> str
         parts.append(f"filtro · {options.filter_name}")
     if "interpolate" in names:
         parts.append(f"{options.fps} fps · {interpolate.MODEL}")
+    parts.append(encode.label(options))
     return " · ".join(parts)
 
 

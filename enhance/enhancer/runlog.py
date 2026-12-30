@@ -13,7 +13,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import TextIO
 
-from enhancer import doctor, grading, stabilize, tools
+from enhancer import doctor, encode, grading, stabilize, tools
 from enhancer.options import Options
 from enhancer.probe import MediaInfo
 from enhancer.stages import interpolate, upscale
@@ -330,7 +330,9 @@ def options_lines(options: Options) -> list[str]:
     if options.fps is not None:
         shown["fps"] = options.fps
     shown["crf"] = options.crf
-    lines = ["opciones: " + " ".join(f"{k}={v}" for k, v in shown.items())]
+    lines = ["opciones: " + " ".join(f"{k}={v}" for k, v in shown.items()),
+             f"codificador: {encode.label(options)} (pedido: {options.encoder})"
+             + (f" · qp={encode.hw_qp(options.crf)}" if encode.backend(options) == "hw" else "")]
     if options.filter_name is not None:
         text = f"filtro: {options.filter_name}"
         if options.has_filter and options.filter_grade is not None:

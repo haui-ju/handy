@@ -12,7 +12,7 @@ from pathlib import Path
 
 from rich.console import Console
 
-from enhancer import preview, stabilize, tools
+from enhancer import encode, preview, stabilize, tools
 from enhancer.grading import DEFAULT_LUT_DIRS, FILTERS_DIR, FilterSet, Grade, load_filters
 from enhancer.options import Options, OptionsError
 from enhancer.runner import run_batch
@@ -82,6 +82,10 @@ def build_parser(filters: FilterSet | None = None) -> argparse.ArgumentParser:
     parser.add_argument("--fps", type=_integer, help="interpola cuadros hasta N fps, p. ej. 60")
     parser.add_argument("--crf", type=_integer, default=18,
                         help="calidad del encode final, 0-51, menor es mejor (por defecto 18)")
+    parser.add_argument("--codificador", default="auto", metavar="MODO",
+                        help="encode final: auto (por defecto: hardware si funciona, si no CPU), "
+                        "hw (GPU, hevc_vaapi) o cpu (libx265). En hardware --crf se traduce "
+                        "a qp = crf + 4")
     parser.add_argument("--dry-run", action="store_true",
                         help="muestra el plan y la estimación sin procesar nada")
     parser.add_argument("--log", action="store_true",
@@ -111,6 +115,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parsed = build_parser(filters).parse_args(args)
     try:
         options = _options_from(parsed, console)
+        _check_encoder(options)
         _check_paths(parsed.input, parsed.output)
         options = _with_filter(parsed, options, filters, console)
     except (OptionsError, PathError, FilterError, preview.PreviewError) as exc:
@@ -145,7 +150,14 @@ def _options_from(parsed: argparse.Namespace, console: Console) -> Options:
     given = {"preset": parsed.preset, "scale": parsed.scale, "model": parsed.model}
     extra = {key: value for key, value in given.items() if value is not None}
     return Options(mode=parsed.mode, stabilize=_strength(parsed), fps=parsed.fps,
-                   crf=parsed.crf, dry_run=parsed.dry_run, log=parsed.log, **extra)
+                   crf=parsed.crf, encoder=parsed.codificador, dry_run=parsed.dry_run,
+                   log=parsed.log, **extra)
+
+
+def _check_encoder(options: Options) -> None:
+    if options.encoder == "hw" and not encode.hw_available():
+        raise OptionsError("--codificador hw necesita VAAPI (hevc_vaapi) y "
+                           f"{encode.VAAPI_DEVICE}; usa auto o cpu. Revisa: enhance.py doctor")
 
 
 def _strength(parsed: argparse.Namespace) -> str | None:

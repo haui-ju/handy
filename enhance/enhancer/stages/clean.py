@@ -111,14 +111,18 @@ def _clean_pass(src: Path, dst: Path, info: MediaInfo, ctx: StageContext,
     start = ANALYZE_SHARE if trf else 0.0
     ctx.workdir.mkdir(parents=True, exist_ok=True)
     chain, hardware = _full_chain(info, ctx, trf)
-    cmd = [tools.find("ffmpeg"), "-hide_banner", "-nostdin", "-y", *hardware,
-           "-i", src.resolve(), *encode.mux_args(src.resolve()),
-           "-vf", chain,
-           *encode.video_args(ctx.options), *encode.audio_args(info),
-           "-progress", "pipe:1", "-nostats", dst.resolve()]
+
+    def build(options: Options) -> list[str | Path]:
+        opts = encode.effective(options, hardware)
+        return [tools.find("ffmpeg"), "-hide_banner", "-nostdin", "-y", *hardware,
+                *encode.device_args(opts), "-i", src.resolve(), *encode.mux_args(src.resolve()),
+                "-vf", encode.video_filter(chain, opts),
+                *encode.video_args(opts), *encode.audio_args(info),
+                "-progress", "pipe:1", "-nostats", dst.resolve()]
+
     on_line = _seconds_progress(ctx, info, LABEL_CLEAN, start, 1.0 - start)
     ctx.report(Progress(LABEL_CLEAN, start, unit=SECONDS, done=0.0, total=info.duration or 0.0))
-    ctx.run(cmd, on_line=on_line, cwd=ctx.workdir)
+    ctx.run_encode(build, on_line=on_line, cwd=ctx.workdir)
 
 
 def _full_chain(info: MediaInfo, ctx: StageContext, trf: str | None) -> tuple[str, list[str]]:

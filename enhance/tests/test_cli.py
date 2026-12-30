@@ -48,6 +48,18 @@ def test_all_options_are_parsed(captured, inp, tmp_path, capsys):
                                   dry_run=True)
 
 
+def test_codificador_is_parsed_and_validated(captured, inp, tmp_path, capsys):
+    assert cli.main([str(inp), str(tmp_path / "o"), "--codificador", "cpu"]) == 0
+    assert captured == [Options(encoder="cpu")]
+    assert cli.main([str(inp), str(tmp_path / "o"), "--codificador", "gpu"]) == 2
+    assert "--codificador" in capsys.readouterr().out
+
+
+def test_codificador_hw_without_hardware_is_a_usage_error(captured, inp, tmp_path, capsys):
+    assert cli.main([str(inp), str(tmp_path / "o"), "--codificador", "hw"]) == 2
+    assert "VAAPI" in capsys.readouterr().out and captured == []
+
+
 def test_log_flag_is_parsed(captured, inp, tmp_path):
     assert cli.main([str(inp), str(tmp_path / "o"), "--log"]) == 0
     assert captured == [Options(log=True)]

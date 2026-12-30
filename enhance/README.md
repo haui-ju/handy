@@ -26,6 +26,7 @@ Códigos de salida: `0` bien, `1` hubo archivos fallidos, `2` argumentos inváli
 | `--fps <n>` | entero (máx. 120) | sin cambio | Interpola cuadros con RIFE, con cualquier modo. Se omite si ya tiene `n` fps o más |
 | `--filtro [<nombre>]` | un filtro de `filtros/` | sin filtro | Look de color. Sin valor: crea vistas previas y te deja elegir. `normal` = sin cambios |
 | `--crf <n>` | 0–51 | `18` | Calidad del encode final (menor es mejor y pesa más) |
+| `--codificador <m>` | `auto`, `hw`, `cpu` | `auto` | Encode final: `hw` = GPU Intel (`hevc_vaapi`, ~20x más rápido), `cpu` = `libx265`; `auto` usa hardware si funciona y si no CPU |
 | `--log` | bandera | apagado | Escribe `<nombre>.log` junto a cada resultado: tiempos, comandos y resumen |
 | `--dry-run` | bandera | apagado | Muestra el plan y la estimación sin procesar nada |
 
@@ -235,7 +236,7 @@ Por qué: la IA debe recibir una imagen limpia y bien balanceada (no confunde ru
 
 ### Calidad y codificación
 
-Encode final HEVC: `libx265`, `-crf 18`, `-preset medium`, 10 bits (`yuv420p10le`), etiqueta `hvc1`. El audio se copia sin recodificar; se conservan metadatos, rotación y fecha del original. Cada resultado se escribe como `<nombre>.part.<ext>` y se renombra al terminar: nunca queda un archivo a medias con el nombre final.
+Encode final HEVC por hardware (`hevc_vaapi`, `qp = crf + 4`, así `--crf 18` → `qp 22`, misma calidad medida con ~18 % menos tamaño) cuando está disponible (`doctor` lo dice; `--codificador cpu` lo evita y si el hardware falla se repite solo en CPU). Respaldo y modo `cpu`: `libx265`, `-crf 18`, `-preset medium`, 10 bits (`yuv420p10le`), etiqueta `hvc1`. El audio se copia sin recodificar; se conservan metadatos, rotación y fecha del original. Cada resultado se escribe como `<nombre>.part.<ext>` y se renombra al terminar: nunca queda un archivo a medias con el nombre final.
 
 ### Estabilización (en desarrollo, `--estabilizar`)
 

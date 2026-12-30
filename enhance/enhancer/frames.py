@@ -19,6 +19,7 @@ from pathlib import Path
 
 from enhancer import encode, stabilize, tools, vulkan
 from enhancer.grading import Graph, Share, build_share, ffmpeg_args
+from enhancer.options import Options
 from enhancer.probe import MediaInfo
 from enhancer.stages.base import Progress, StageContext
 
@@ -156,11 +157,15 @@ def assemble(frames_dir: Path, fps: float, dst: Path, ctx: StageContext,
     chain = ",".join(part for part in (video_filter, post.chain if post else "", even) if part)
     hardware = ffmpeg_args(post)[0] if post else []
     tmp = dst.with_name(f"{dst.stem}.part{dst.suffix}")
-    cmd = [tools.find("ffmpeg"), "-v", "error", "-nostdin", "-y", *hardware,
-           "-framerate", rate(fps),
-           "-i", frames_dir / FRAME_PATTERN, "-vf", chain, "-an",
-           *encode.video_args(ctx.options), "-r", rate(fps), "-metadata:s:v", "rotate=0", tmp]
-    ctx.run(cmd)
+
+    def build(options: Options) -> list[str | Path]:
+        opts = encode.effective(options, hardware)
+        return [tools.find("ffmpeg"), "-v", "error", "-nostdin", "-y", *hardware,
+                *encode.device_args(opts), "-framerate", rate(fps),
+                "-i", frames_dir / FRAME_PATTERN, "-vf", encode.video_filter(chain, opts), "-an",
+                *encode.video_args(opts), "-r", rate(fps), "-metadata:s:v", "rotate=0", tmp]
+
+    ctx.run_encode(build)
     tmp.replace(dst)
 
 

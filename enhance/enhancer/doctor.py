@@ -17,7 +17,7 @@ from typing import Literal
 from rich.console import Console
 from rich.table import Table
 
-from enhancer import calibration, tools
+from enhancer import calibration, encode, tools
 
 Status = Literal["ok", "warn", "fail"]
 
@@ -147,6 +147,14 @@ def check_libx265() -> CheckResult:
                  "Instala un ffmpeg completo: " + PACMAN_FFMPEG)
 
 
+def check_hw_encode() -> CheckResult:
+    label = "Codificación por hardware"
+    if encode.hw_available():
+        return _ok("hw_encode", label, f"hevc_vaapi en {encode.VAAPI_DEVICE}")
+    return _warn("hw_encode", label, "hevc_vaapi no disponible: se codifica con libx265 (CPU, "
+                 "mucho más lento)", "sudo pacman -S --needed intel-media-driver libva-utils")
+
+
 def check_vidstab() -> CheckResult:
     try:
         found = _lists_name(_ffmpeg_listing("-filters"), "vidstabdetect")
@@ -267,6 +275,7 @@ CHECKS: tuple[tuple[str, str, Check], ...] = (
     ("ffmpeg", "ffmpeg", check_ffmpeg),
     ("ffprobe", "ffprobe", check_ffprobe),
     ("libx265", "libx265", check_libx265),
+    ("hw_encode", "Codificación por hardware", check_hw_encode),
     ("vidstab", "vidstab", check_vidstab),
     ("realesrgan", "Real-ESRGAN", check_realesrgan),
     ("rife", "RIFE", check_rife),

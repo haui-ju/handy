@@ -199,3 +199,12 @@ def test_no_stabilization_line_without_stats(log):
     result, _ = log
     result.finish(outcome())
     assert "estabilización:" not in result.path.read_text()
+
+
+def test_options_lines_show_the_encoder_used():
+    from enhancer import encode
+    cpu = "\n".join(runlog.options_lines(Options()))
+    assert "codificador: libx265 (CPU) (pedido: auto)" in cpu
+    encode._availability["hw"] = True
+    hw = "\n".join(runlog.options_lines(Options(crf=18)))
+    assert "codificador: hevc_vaapi (hardware) (pedido: auto) · qp=22" in hw

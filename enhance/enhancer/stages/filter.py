@@ -111,11 +111,19 @@ def _measured(src: Path, info: MediaInfo, grade: Grade, ctx: StageContext) -> Me
 
 
 def _command(src: Path, graph: Graph, inputs_after: list[str | Path],
-             tail: list[str | Path]) -> list[str | Path]:
+             tail: list[str | Path], options: Options | None = None) -> list[str | Path]:
+    """ffmpeg command; with `options` (a video encode) it adds the hardware encoder pieces."""
     hardware, inputs = ffmpeg_args(graph)
-    chain = ["-vf", graph.chain] if graph.chain else []
-    return [tools.find("ffmpeg"), "-hide_banner", "-nostdin", "-y", *hardware,
-            "-i", src.resolve(), *inputs, *inputs_after, *chain, *tail]
+    chain = graph.chain
+    device: list[str] = []
+    if options is not None:
+        opts = encode.effective(options, hardware)
+        device = encode.device_args(opts)
+        chain = encode.video_filter(chain, opts)
+        tail = [*encode.video_args(opts), *tail]
+    vf = ["-vf", chain] if chain else []
+    return [tools.find("ffmpeg"), "-hide_banner", "-nostdin", "-y", *hardware, *device,
+            "-i", src.resolve(), *inputs, *inputs_after, *vf, *tail]
 
 
 def _apply_video(src: Path, dst: Path, info: MediaInfo, grade: Grade,
@@ -124,11 +132,12 @@ def _apply_video(src: Path, dst: Path, info: MediaInfo, grade: Grade,
     start = MEASURE_SHARE if measured is not None else 0.0
     graph = build_graph(grade, measured, vulkan=vulkan.available())
     ctx.workdir.mkdir(parents=True, exist_ok=True)
-    tail: list[str | Path] = [*encode.video_args(ctx.options), *encode.audio_args(info),
+    tail: list[str | Path] = [*encode.audio_args(info),
                               "-progress", "pipe:1", "-nostats", dst.resolve()]
-    cmd = _command(src, graph, encode.mux_args(src.resolve()), tail)
     ctx.report(Progress(STEP_APPLY, start, unit=SECONDS, done=0.0, total=info.duration or 0.0))
-    ctx.run(cmd, on_line=_seconds_progress(ctx, info, start), cwd=ctx.workdir)
+    ctx.run_encode(lambda options: _command(src, graph, encode.mux_args(src.resolve()), tail,
+                                            options),
+                   on_line=_seconds_progress(ctx, info, start), cwd=ctx.workdir)
 
 
 def _apply_photo(src: Path, dst: Path, info: MediaInfo, grade: Grade,

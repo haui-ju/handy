@@ -1,6 +1,7 @@
 """Stage contract shared by every processing step of the chain."""
 from __future__ import annotations
 
+import dataclasses
 import re
 import threading
 import time
@@ -9,12 +10,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol
 
-from enhancer import tools
+from enhancer import encode, tools
 from enhancer.grading import Share
 from enhancer.options import Options
 from enhancer.probe import MediaInfo
 from enhancer.stabilize import MotionStats
 
+FALLBACK_NOTE = "El codificador por hardware falló: se repite con CPU (libx265)."
 _EXIT_CODE = re.compile(r"\(código (-?\d+)\)")
 
 
@@ -79,6 +81,21 @@ class StageContext:
             raise
         finally:
             self.trace.command(args, time.monotonic() - started, code, tail)
+
+    def run_encode(self, build: Callable[[Options], Sequence[str | Path]],
+                   on_line: Callable[[str], None] | None = None,
+                   cwd: Path | None = None) -> None:
+        """Run an encoding command built by `build(options)`; if the hardware encoder fails,
+        say so and repeat it on the CPU (the rest of the run stays on the CPU too)."""
+        try:
+            self.run(build(self.options), on_line=on_line, cwd=cwd)
+        except tools.ToolFailed:
+            if encode.backend(self.options) != "hw":
+                raise
+            encode.mark_hw_failed()
+            self.report(Progress("codificación", None, note=FALLBACK_NOTE))
+            cpu = dataclasses.replace(self.options, encoder="cpu")
+            self.run(build(cpu), on_line=on_line, cwd=cwd)
 
 
 def _failure_details(message: str) -> tuple[int, str]:

@@ -93,7 +93,9 @@ def by_key(results):
 
 def test_everything_ok(full_env):
     results = by_key(doctor.run_checks())
-    assert all(r.status == "ok" for key, r in results.items() if key != "calibration")
+    assert results["hw_encode"].status == "warn"        # tests run with hardware encoding off
+    assert all(r.status == "ok" for key, r in results.items()
+               if key not in ("calibration", "hw_encode"))
     assert results["calibration"].status == "warn"      # informative; never blocks a mode
     assert doctor.available_modes(list(results.values())) == ["clean", "ai", "fps"]
 
@@ -303,3 +305,13 @@ def test_main_full_environment(full_env):
     buffer, console = capture()
     assert doctor.main(console) == 0
     assert "Modos disponibles: clean, ai, fps" in buffer.getvalue()
+
+
+def test_hw_encode_row_is_ok_when_available_and_never_blocks(full_env):
+    from enhancer import encode
+    encode._availability["hw"] = True
+    row = doctor.check_hw_encode()
+    assert row.status == "ok" and "hevc_vaapi" in row.detail
+    encode._availability["hw"] = False
+    row = doctor.check_hw_encode()
+    assert row.status == "warn" and row.fix
