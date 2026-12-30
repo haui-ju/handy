@@ -552,7 +552,10 @@ const renderNow = async () => {
     setStatus("error", err.message);
   }
 };
-const scheduleRender = (() => { const d = debounce(renderNow, 150); return () => { if (state.source) { $("#frame").dataset.busy = "true"; } d(); }; })();
+const scheduleRender = (() => {
+  const d = debounce(renderNow, 150);
+  return () => { if (state.source) { leaveClip(true); $("#frame").dataset.busy = "true"; } d(); };
+})();
 
 function setStatus(kind, text) {
   const node = $("#renderStatus");
@@ -568,6 +571,7 @@ function layoutFrame() {
   let w = aw, h = aw / ratio;
   if (h > ah) { h = ah; w = ah * ratio; }
   frame.style.width = `${Math.max(1, Math.floor(w))}px`; frame.style.height = `${Math.max(1, Math.floor(h))}px`;
+  applyZoom();
 }
 new ResizeObserver(layoutFrame).observe($("#viewport"));
 
@@ -585,6 +589,16 @@ function setupDivider() {
   const frame = $("#frame");
   const move = (e) => { const r = frame.getBoundingClientRect(); setSplit(((e.clientX - r.left) / r.width) * 100); };
   frame.addEventListener("pointerdown", (e) => {
+    $("#viewport").focus({ preventScroll: true });
+    const onHandle = e.target.closest("#handle");
+    if (zoom.s > 1 && !onHandle) {
+      frame.setPointerCapture(e.pointerId); frame.dataset.panning = "true";
+      let last = [e.clientX, e.clientY];
+      const drag = (ev) => { zoom.x += ev.clientX - last[0]; zoom.y += ev.clientY - last[1]; last = [ev.clientX, ev.clientY]; applyZoom(); };
+      const up = () => { delete frame.dataset.panning; frame.removeEventListener("pointermove", drag); frame.removeEventListener("pointerup", up); frame.removeEventListener("pointercancel", up); };
+      frame.addEventListener("pointermove", drag); frame.addEventListener("pointerup", up); frame.addEventListener("pointercancel", up);
+      return;
+    }
     if (state.mode !== "compare") return;
     frame.setPointerCapture(e.pointerId); move(e);
     const up = () => { frame.removeEventListener("pointermove", move); frame.removeEventListener("pointerup", up); };
@@ -602,6 +616,172 @@ function setupDivider() {
   $$(".seg button").forEach((b) => b.addEventListener("click", () => setMode(b.dataset.mode)));
 }
 
+// ------------------------------------------------------------------ zoom (solo cliente)
+const zoom = { s: 1, x: 0, y: 0 };
+const ZOOM_LEVELS = [1, 1.5, 2, 3, 4, 6, 8];
+function applyZoom() {
+  const frame = $("#frame"), w = frame.clientWidth, h = frame.clientHeight;
+  zoom.s = clamp(zoom.s, 1, 8);
+  zoom.x = clamp(zoom.x, w - w * zoom.s, 0); zoom.y = clamp(zoom.y, h - h * zoom.s, 0);
+  frame.style.setProperty("--zs", String(zoom.s));
+  frame.style.setProperty("--zx", `${zoom.x}px`); frame.style.setProperty("--zy", `${zoom.y}px`);
+  frame.dataset.zoomed = String(zoom.s > 1.001);
+  $("#zoomLevel").textContent = `${Math.round(zoom.s * 100)}%`;
+  $("#zoomIn").disabled = zoom.s >= 8; $("#zoomOut").disabled = zoom.s <= 1;
+}
+function zoomAt(next, cx, cy) {
+  const frame = $("#frame"), ns = clamp(next, 1, 8), k = ns / zoom.s;
+  cx ??= frame.clientWidth / 2; cy ??= frame.clientHeight / 2;
+  zoom.x = cx - (cx - zoom.x) * k; zoom.y = cy - (cy - zoom.y) * k; zoom.s = ns;
+  applyZoom();
+}
+function zoomStep(dir) {
+  const next = dir > 0 ? ZOOM_LEVELS.find((l) => l > zoom.s + 1e-6) ?? 8 : [...ZOOM_LEVELS].reverse().find((l) => l < zoom.s - 1e-6) ?? 1;
+  zoomAt(next);
+}
+function zoomFit() { zoom.s = 1; zoom.x = zoom.y = 0; applyZoom(); }
+function setupZoom() {
+  $("#zoomIn").addEventListener("click", () => zoomStep(1));
+  $("#zoomOut").addEventListener("click", () => zoomStep(-1));
+  $("#zoomFit").addEventListener("click", zoomFit);
+  $("#viewport").addEventListener("wheel", (e) => {
+    if (!e.ctrlKey || $("#frame").hidden) return;
+    e.preventDefault();
+    const r = $("#frame").getBoundingClientRect();
+    const inside = e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom;
+    zoomAt(zoom.s * Math.exp(-e.deltaY * 0.0025), inside ? e.clientX - r.left : undefined, inside ? e.clientY - r.top : undefined);
+  }, { passive: false });
+  applyZoom();
+}
+
+// ------------------------------------------------------------------ clip de 5 s (reproducción)
+const clip = { active: false, playing: false, preparing: false, seq: 0, controller: null, key: null,
+  start: 0, duration: 0, urls: [], raf: 0 };
+const vids = () => [$("#vidResult"), $("#vidOrig")];
+const isVideo = () => state.source?.kind === "video" && !!state.source.duration;
+const cursor = () => parseFloat($("#frameSlider").value) || 0;
+const valuesKey = () => JSON.stringify(state.values);
+function setCursor(t) {
+  const slider = $("#frameSlider");
+  slider.value = t; paintFrameSlider();
+  $("#frameTime").textContent = `${fmtTime(t)} / ${fmtTime(parseFloat(slider.dataset.dur))}`;
+}
+function setClipStatus(kind, text) {
+  const node = $("#clipStatus");
+  node.hidden = !text; node.textContent = text || ""; node.dataset.kind = kind || "";
+}
+function paintTransport() {
+  const btn = $("#playBtn");
+  btn.dataset.playing = String(clip.playing);
+  btn.setAttribute("aria-label", clip.playing ? "Pausar" : "Reproducir");
+  btn.title = clip.playing ? "Pausar (Espacio)" : "Reproducir 5 s con el filtro (Espacio)";
+}
+function showClip(on) {
+  vids().forEach((v) => { v.hidden = !on; });
+  $("#imgOrig").hidden = $("#imgResult").hidden = on;
+}
+function pauseClip() {
+  cancelAnimationFrame(clip.raf);
+  const [main, other] = vids();
+  main.pause(); other.pause();
+  if (clip.active) other.currentTime = main.currentTime;
+  clip.playing = false; paintTransport();
+}
+function startVideos() {
+  const [main, other] = vids();
+  other.currentTime = main.currentTime;
+  clip.playing = true; paintTransport();
+  main.play().catch(() => {}); other.play().catch(() => {});
+  const tick = () => {
+    if (!clip.playing) return;
+    if (Math.abs(other.currentTime - main.currentTime) > 0.1) other.currentTime = main.currentTime;
+    setCursor(clip.start + main.currentTime);
+    clip.raf = requestAnimationFrame(tick);
+  };
+  clip.raf = requestAnimationFrame(tick);
+}
+function leaveClip(syncFrame) {
+  clip.seq++; clip.controller?.abort(); clip.preparing = false;
+  const was = clip.active;
+  if (clip.playing) pauseClip();
+  clip.active = false; clip.key = null;
+  showClip(false);
+  setClipStatus(was ? "stale" : "", was ? "clip desactualizado: ▶ lo regenera" : "");
+  if (was && syncFrame && state.source && Math.abs(cursor() - state.source.t) > 0.05) seekNow(cursor());
+}
+const loaded = (v) => new Promise((resolve, reject) => {
+  if (v.readyState >= 2) return resolve();
+  v.addEventListener("loadeddata", resolve, { once: true });
+  v.addEventListener("error", () => reject(new Error("El navegador no pudo reproducir el clip.")), { once: true });
+});
+async function generateClip(t) {
+  clip.controller?.abort();
+  const controller = clip.controller = new AbortController();
+  const seq = ++clip.seq, key = valuesKey(), signal = controller.signal;
+  clip.preparing = true; setClipStatus("busy", "preparando…");
+  $("#frameBar").dataset.busy = "true";
+  try {
+    const [res, orig] = await Promise.all([
+      post("/api/clip", { start: t, values: state.values }, { signal }),
+      post("/api/clip", { start: t, original: true }, { signal })]);
+    const [blobR, blobO] = await Promise.all([res.blob(), orig.blob()]);
+    if (seq !== clip.seq) return;
+    clip.urls.forEach((u) => URL.revokeObjectURL(u));
+    clip.urls = [URL.createObjectURL(blobR), URL.createObjectURL(blobO)];
+    const [vr, vo] = vids();
+    vr.src = clip.urls[0]; vo.src = clip.urls[1];
+    await Promise.all([loaded(vr), loaded(vo)]);
+    if (seq !== clip.seq) return;
+    clip.start = parseFloat(res.headers.get("X-Clip-Start"));
+    clip.duration = parseFloat(res.headers.get("X-Clip-Duration"));
+    clip.key = key; clip.active = true; clip.preparing = false;
+    vr.currentTime = vo.currentTime = 0;
+    showClip(true); setClipStatus("", "");
+    setCursor(clip.start);
+    if (Math.abs(clip.start - state.source.t) > 0.05) seekNow(clip.start);
+    startVideos();
+  } catch (err) {
+    if (err.name === "AbortError" || seq !== clip.seq) return;
+    clip.preparing = false; setClipStatus("error", err.message); toast(err.message, "error");
+  } finally {
+    if (seq === clip.seq) { clip.preparing = false; delete $("#frameBar").dataset.busy; }
+  }
+}
+async function togglePlay() {
+  if (!isVideo()) return;
+  if (clip.playing) return pauseClip();
+  if (clip.preparing) { leaveClip(false); setClipStatus("", ""); delete $("#frameBar").dataset.busy; return; }
+  const t = cursor(), end = clip.start + clip.duration;
+  if (clip.active && clip.key === valuesKey() && t >= clip.start - 0.02 && t <= end + 0.02) {
+    const [main] = vids();
+    main.currentTime = t >= end - 0.05 ? 0 : Math.max(0, t - clip.start);
+    return startVideos();
+  }
+  await generateClip(t);
+}
+function stepFrame(dir) {
+  if (!isVideo()) return;
+  const fps = state.source.fps || 25, dur = state.source.duration;
+  const t = clamp((Math.round(cursor() * fps) + dir) / fps, 0, Math.max(dur - 0.1, 0));
+  leaveClip(false); setClipStatus("", "");
+  setCursor(t); seek(t);
+}
+function setupClip() {
+  const [main] = vids();
+  main.addEventListener("ended", () => {
+    pauseClip(); setCursor(clip.start + (main.duration || clip.duration));
+  });
+  $("#playBtn").addEventListener("click", togglePlay);
+  $("#stepBack").addEventListener("click", () => stepFrame(-1));
+  $("#stepFwd").addEventListener("click", () => stepFrame(1));
+  $("#viewport").addEventListener("keydown", (e) => {
+    if (e.target !== $("#viewport") || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.key === "ArrowLeft") stepFrame(-1); else if (e.key === "ArrowRight") stepFrame(1); else return;
+    e.preventDefault();
+  });
+  paintTransport();
+}
+
 // ------------------------------------------------------------------ source
 const fmtTime = (s) => `${Math.floor(s / 60)}:${(s % 60).toFixed(1).padStart(4, "0")}`;
 async function applySource(info) {
@@ -614,9 +794,9 @@ async function applySource(info) {
   $("#frameBar").hidden = !video;
   if (video) {
     const slider = $("#frameSlider");
-    slider.max = info.duration.toFixed(2); slider.value = info.t; slider.dataset.dur = info.duration;
-    $("#frameTime").textContent = `${fmtTime(info.t)} / ${fmtTime(info.duration)}`;
-    paintFrameSlider();
+    slider.max = info.duration.toFixed(2); slider.step = "0.01"; slider.dataset.dur = info.duration;
+    if (!clip.active) setCursor(info.t);
+    else paintFrameSlider();
   }
   layoutFrame();
   $("#imgResult").src = orig.src;
@@ -628,6 +808,7 @@ function paintFrameSlider() {
 }
 async function uploadFile(file) {
   if (!file) return;
+  leaveClip(false); setClipStatus("", ""); zoomFit();
   setStatus("busy", `Cargando ${file.name}…`);
   try {
     const res = await post_raw(file);
@@ -636,10 +817,11 @@ async function uploadFile(file) {
   } catch (err) { setStatus("error", err.message); toast(err.message, "error"); }
 }
 const post_raw = (file) => api("/api/source", { method: "POST", body: file, headers: { "X-Filename": encodeURIComponent(file.name) } });
-const seek = debounce(async (t) => {
+async function seekNow(t) {
   try { const res = await api(`/api/source?t=${t}`, { method: "POST" }); await applySource((await res.json()).source); }
   catch (err) { toast(err.message, "error"); }
-}, 200);
+}
+const seek = debounce(seekNow, 200);
 
 function setupSource() {
   const input = $("#fileInput");
@@ -656,6 +838,7 @@ function setupSource() {
   const slider = $("#frameSlider");
   slider.addEventListener("input", () => {
     const t = parseFloat(slider.value), dur = parseFloat(slider.dataset.dur);
+    leaveClip(false); setClipStatus("", "");
     $("#frameTime").textContent = `${fmtTime(t)} / ${fmtTime(dur)}`; paintFrameSlider(); seek(t);
   });
 }
@@ -791,12 +974,17 @@ function setupChrome() {
     if (e.target.closest("input, textarea, select, [role=combobox], dialog") || e.ctrlKey || e.metaKey || e.altKey) return;
     const mode = { 1: "compare", 2: "original", 3: "result" }[e.key];
     if (mode) setMode(mode);
+    else if (!state.source) return;
+    else if (e.key === "+" || e.key === "=") zoomStep(1);
+    else if (e.key === "-" || e.key === "_") zoomStep(-1);
+    else if (e.key === "0") zoomFit();
+    else if (e.key === " " && !e.target.closest("button, a, [role=slider]")) { e.preventDefault(); togglePlay(); }
   });
   addEventListener("beforeunload", (e) => { if (isDirty() && state.values) { e.preventDefault(); e.returnValue = ""; } });
 }
 
 async function boot() {
-  setupChrome(); setupDivider(); setupSource(); setupYaml();
+  setupChrome(); setupDivider(); setupZoom(); setupClip(); setupSource(); setupYaml();
   try {
     const [schema, filters, current] = await Promise.all([
       api("/api/schema").then((r) => r.json()), api("/api/filters").then((r) => r.json()), api("/api/state").then((r) => r.json())]);

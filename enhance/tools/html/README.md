@@ -24,6 +24,15 @@ arrastrar el archivo al navegador.
 - `styles.css`: estilos (tema oscuro).
 - `app.js`: lógica del editor (controles, filtros, guardado).
 
+## Zoom y reproducción
+
+- Zoom 100%-800% (solo cliente): botones +, −, Ajustar; Ctrl+rueda; teclas `+`, `-`, `0`; arrastrar
+  para mover cuando hay zoom. Se aplica a una capa compartida, así el divisor queda alineado.
+- ▶ / Espacio: clip filtrado de 5 s desde el cursor (`POST /api/clip`, mismo motor que la salida final,
+  ~540 px, sin audio, en caché por archivo, inicio y valores). Cerca del final la ventana se corre atrás
+  y el cursor salta al nuevo inicio. Cambiar un control lo deja desactualizado; se regenera con ▶.
+- ⏮ / ⏭ o ← / → (con la vista previa enfocada): un cuadro. En fotos no hay controles de reproducción.
+
 La vista previa la renderiza el servidor (`enhancer/editor/server.py`) con el mismo motor ffmpeg que
 procesa los videos, así que lo que ves es lo que obtienes. Los filtros guardados van a
 `enhance/filtros/<nombre>.yaml`.

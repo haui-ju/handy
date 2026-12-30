@@ -42,10 +42,15 @@
           <button type="button" role="radio" data-mode="result" aria-checked="false">Resultado <kbd>3</kbd></button>
         </div>
         <div class="spacer"></div>
+        <div class="zoombar" role="group" aria-label="Zoom">
+          <button id="zoomOut" class="icon-btn" type="button" title="Alejar (-)" aria-label="Alejar"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/></svg></button>
+          <button id="zoomFit" class="zoom-fit" type="button" title="Ajustar al marco (0)"><span>Ajustar</span> <span id="zoomLevel" class="mono">100%</span></button>
+          <button id="zoomIn" class="icon-btn" type="button" title="Acercar (+, Ctrl+rueda)" aria-label="Acercar"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
+        </div>
         <div id="renderStatus" class="status" aria-live="polite"></div>
       </div>
 
-      <div id="viewport" class="viewport">
+      <div id="viewport" class="viewport" tabindex="0" aria-label="Vista previa: ← → cambian de cuadro, + − 0 hacen zoom">
         <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="Cargar una imagen o un video">
           <div class="drop-icon">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4m0 0-4 4m4-4 4 4"/><path d="M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg>
@@ -55,8 +60,14 @@
           <span class="btn primary">Elegir archivo</span>
         </div>
         <div id="frame" class="frame" hidden data-mode="compare">
-          <img id="imgOrig" alt="Original" draggable="false">
-          <img id="imgResult" alt="Resultado con el filtro" draggable="false">
+          <div id="paneOrig" class="pane"><div class="zoom">
+            <img id="imgOrig" alt="Original" draggable="false">
+            <video id="vidOrig" muted playsinline preload="auto" hidden></video>
+          </div></div>
+          <div id="paneResult" class="pane"><div class="zoom">
+            <img id="imgResult" alt="Resultado con el filtro" draggable="false">
+            <video id="vidResult" muted playsinline preload="auto" hidden></video>
+          </div></div>
           <div class="tag tag-l">Original</div>
           <div class="tag tag-r">Resultado</div>
           <div id="divider" class="divider" style="--split:50%">
@@ -70,10 +81,15 @@
       </div>
 
       <div id="frameBar" class="framebar" hidden>
-        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m10 9 5 3-5 3z"/></svg>
+        <div class="transport" role="group" aria-label="Reproducción">
+          <button id="stepBack" class="icon-btn" type="button" title="Un cuadro atrás (←)" aria-label="Un cuadro atrás"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 5v14M19 5 9 12l10 7z"/></svg></button>
+          <button id="playBtn" class="icon-btn play" type="button" title="Reproducir 5 s con el filtro (Espacio)" aria-label="Reproducir"><svg class="i-play" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4.5v15l13-7.5z"/></svg><svg class="i-pause" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14M16 5v14"/></svg></button>
+          <button id="stepFwd" class="icon-btn" type="button" title="Un cuadro adelante (→)" aria-label="Un cuadro adelante"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 5v14M5 5l10 7-10 7z"/></svg></button>
+        </div>
         <span class="framebar-label">Cuadro</span>
         <input id="frameSlider" class="slider" type="range" min="0" max="1" step="0.1" value="0" aria-label="Cuadro del video">
         <span id="frameTime" class="mono muted">0:00.0</span>
+        <span id="clipStatus" class="clip-status" aria-live="polite" hidden></span>
       </div>
 
       <div id="yamlPanel" class="yaml" data-open="false">

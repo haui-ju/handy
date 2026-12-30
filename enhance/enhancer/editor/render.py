@@ -1,6 +1,7 @@
 """The editor's working frame and its server-side preview, rendered by the real engine."""
 from __future__ import annotations
 
+import hashlib
 import itertools
 import threading
 import time
@@ -19,6 +20,9 @@ from enhancer.grading import (
 from enhancer.probe import MediaInfo, probe
 
 PREVIEW_HEIGHT = 1080
+CLIP_SECONDS = 5.0
+CLIP_HEIGHT = 540
+CLIP_CACHE = 8
 JPEG_QUALITY = "3"
 DEFAULT_POSITION = 0.5
 SCALE = f"scale=-2:'min({PREVIEW_HEIGHT},ih)'"
@@ -35,6 +39,24 @@ class FrameInfo:
     duration: float | None
     t: float
     version: int
+    fps: float | None = None
+
+
+def clip_window(t: float, duration: float, length: float = CLIP_SECONDS) -> tuple[float, float]:
+    """(start, length) of the preview clip: `length` seconds from `t`, shifted back to end at
+    the end of the video when fewer remain (`start = max(0, duration - length)`)."""
+    if duration <= length:
+        return 0.0, round(duration, 3)
+    start = max(0.0, min(t, duration - length))
+    return round(start, 3), length
+
+
+@dataclass(frozen=True)
+class Clip:
+    path: Path
+    start: float
+    duration: float
+    cached: bool
 
 
 class Workspace:
@@ -49,6 +71,7 @@ class Workspace:
         self._frame: Path | None = None
         self._measured: Measured | None = None
         self._frame_info: FrameInfo | None = None
+        self._generation = 0
 
     @property
     def info(self) -> FrameInfo | None:
@@ -63,6 +86,7 @@ class Workspace:
         media = probe(source)
         with self._lock:
             self._source, self._info = source, media
+            self._generation += 1
         return self.seek(t)
 
     def seek(self, t: float | None = None) -> FrameInfo:
@@ -78,7 +102,7 @@ class Workspace:
         tools.run([tools.find("ffmpeg"), "-v", "error", "-y", *seek, "-i", source,
                    "-frames:v", "1", "-vf", SCALE, out], cancel=threading.Event())
         measured = measure_frames([out])
-        info = FrameInfo(media.kind, source.name, duration, at, version)
+        info = FrameInfo(media.kind, source.name, duration, at, version, media.fps)
         with self._lock:
             old, self._frame, self._measured, self._frame_info = self._frame, out, measured, info
         if old is not None:
@@ -113,3 +137,45 @@ class Workspace:
             return out.read_bytes(), time.monotonic() - start
         finally:
             out.unlink(missing_ok=True)
+
+    def clip(self, grade: Grade | None, t: float, cancel: threading.Event) -> Clip:
+        """A short preview clip from `t` (the same engine as the final output), cached.
+
+        `grade=None` gives the original, only downscaled. Audio is dropped."""
+        with self._lock:
+            source, media, measured = self._source, self._info, self._measured
+            generation = self._generation
+        if source is None or media is None or media.kind != "video" or not media.duration:
+            raise ValueError("los clips solo existen para videos.")
+        start, length = clip_window(t, media.duration)
+        recipe = "original" if grade is None else f"{grade!r}|{measured!r}"
+        digest = hashlib.sha1(f"{generation}|{source}|{start:.3f}|{recipe}".encode()).hexdigest()
+        folder = self.root / "clips"
+        folder.mkdir(exist_ok=True)
+        out = folder / f"{digest[:20]}.mp4"
+        if out.exists():
+            out.touch()
+            return Clip(out, start, length, True)
+        scale = f"scale=-2:'min({CLIP_HEIGHT},ih)':flags=bicubic"
+        hardware: list[str] = []
+        chain = [scale]
+        if grade is not None:
+            graph = build_graph(grade, measured, vulkan=vulkan.available())
+            hardware, _ = ffmpeg_args(graph)
+            if graph.chain:
+                chain.append(graph.chain)
+        chain.append("format=yuv420p")
+        temporary = out.with_name(out.stem + ".part.mp4")
+        cmd = [tools.find("ffmpeg"), "-v", "error", "-y", *hardware, "-ss", f"{start:.3f}",
+               "-i", source, "-t", f"{length:.3f}", "-an", "-vf", ",".join(chain),
+               "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-movflags", "+faststart",
+               temporary]
+        try:
+            tools.run(cmd, cancel=cancel)
+        except tools.Cancelled as exc:
+            temporary.unlink(missing_ok=True)
+            raise RenderCancelled from exc
+        temporary.replace(out)
+        for old in sorted(folder.glob("*.mp4"), key=lambda f: f.stat().st_mtime)[:-CLIP_CACHE]:
+            old.unlink(missing_ok=True)
+        return Clip(out, start, length, False)

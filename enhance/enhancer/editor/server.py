@@ -19,7 +19,7 @@ from rich.console import Console
 
 from enhancer import tools
 from enhancer.editor import values
-from enhancer.editor.render import FrameInfo, RenderCancelled, Workspace
+from enhancer.editor.render import Clip, FrameInfo, RenderCancelled, Workspace
 from enhancer.grading import DEFAULT_LUT_DIRS, FILTERS_DIR, load_filters
 from enhancer.grading.schema import schema_description
 from enhancer.grading.yaml_writer import dump, to_values
@@ -95,6 +95,7 @@ class EditorApp:
         self.workspace = Workspace(workdir)
         self.workdir = workdir
         self.slot = RenderSlot()
+        self.clip_slot = RenderSlot()
         self.luts = list_luts(filters_dir)
 
     def filters(self) -> dict[str, Any]:
@@ -131,6 +132,17 @@ class EditorApp:
     def render(self, payload: dict[str, Any]) -> tuple[bytes, float]:
         grade = values.to_grade("editor", "", payload.get("values") or {})
         return self.workspace.render(grade, self.slot.begin())
+
+    def clip(self, payload: dict[str, Any]) -> Clip:
+        """Preview clip from `start`; `original` skips the filter. Newer filtered clips cancel."""
+        try:
+            start = float(payload.get("start") or 0.0)
+        except (TypeError, ValueError) as exc:
+            raise ApiError(HTTPStatus.BAD_REQUEST, "El inicio del clip no es un número.") from exc
+        if payload.get("original"):
+            return self.workspace.clip(None, start, threading.Event())
+        grade = values.to_grade("editor", "", payload.get("values") or {})
+        return self.workspace.clip(grade, start, self.clip_slot.begin())
 
     @staticmethod
     def _grade(name: str, payload: dict[str, Any]) -> Any:
@@ -243,6 +255,12 @@ class Handler(BaseHTTPRequestHandler):
             data, seconds = app.render(self._payload())
             self._send(HTTPStatus.OK, data, "image/jpeg",
                        {"X-Render-Ms": str(round(seconds * 1000))})
+        elif parsed.path == "/api/clip":
+            clip = app.clip(self._payload())
+            self._send(HTTPStatus.OK, clip.path.read_bytes(), "video/mp4",
+                       {"X-Clip-Start": f"{clip.start:.3f}",
+                        "X-Clip-Duration": f"{clip.duration:.3f}",
+                        "X-Clip-Cached": "1" if clip.cached else "0"})
         elif parsed.path == "/api/yaml":
             self._send(HTTPStatus.OK, app.yaml(self._payload()).encode(),
                        "text/plain; charset=utf-8")

@@ -102,6 +102,14 @@ antes y después (teclas 1, 2 y 3: comparar, original, resultado).
   clic lo devuelve a neutro.
 - Barra superior: elegir un filtro, **Nuevo** (todo en neutro), **Duplicar** (fork con otro nombre),
   **Guardar** (Ctrl+S), **Guardar como** y **Deshacer cambios** (vuelve a lo guardado).
+- Zoom (solo en el navegador): botones **+**, **−** y **Ajustar**, Ctrl+rueda o las teclas `+`, `-`,
+  `0`, de 100% a 800%; con zoom, arrastra para mover la imagen. El divisor y ambos lados siguen
+  alineados.
+- Reproducción (solo videos): **▶** (Espacio) genera y reproduce un clip de 5 segundos desde el cursor,
+  con el mismo motor que la salida final, a ~540 px y sin audio; original y filtrado van sincronizados
+  bajo el divisor. Si no quedan 5 s, la ventana se corre para terminar en el final y el cursor salta al
+  nuevo inicio. Cambiar un control deja el clip desactualizado: vuelve la imagen fija y se regenera al
+  pulsar ▶ otra vez. **⏮/⏭** (o ← y → con la vista previa enfocada) pasan de a un cuadro.
 - Guardar valida con el mismo esquema, escribe `filtros/<nombre>.yaml` con los comentarios de rango y
   efecto de cada campo y pide confirmación antes de sobrescribir. El panel "YAML resultante" muestra
   el archivo que se escribiría. Ctrl+C en la terminal cierra el servidor.
