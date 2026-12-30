@@ -17,7 +17,7 @@ from typing import Literal
 from rich.console import Console
 from rich.table import Table
 
-from enhancer import tools
+from enhancer import calibration, tools
 
 Status = Literal["ok", "warn", "fail"]
 
@@ -240,6 +240,16 @@ def check_gpu() -> CheckResult:
         return _warn("gpu", "GPU Vulkan", "La prueba con Real-ESRGAN falló", VULKAN_FIX)
 
 
+def check_calibration() -> CheckResult:
+    """Informative: whether `enhance.py benchmark` has tuned this machine (never blocks a mode)."""
+    summary = calibration.benchmark_summary()
+    if summary is None:
+        return _warn("calibration", "Calibración de GPU", "Sin calibración: se usan valores "
+                     "por defecto", "uv run enhance.py benchmark")
+    date, settings = summary
+    return _ok("calibration", "Calibración de GPU", f"{date} · {settings}")
+
+
 def ffmpeg_version() -> str:
     """First line of `ffmpeg -version`, e.g. "ffmpeg version 7.1 ..."; reused by the run log."""
     return _capture([tools.find("ffmpeg"), "-version"])[0]
@@ -262,6 +272,7 @@ CHECKS: tuple[tuple[str, str, Check], ...] = (
     ("rife", "RIFE", check_rife),
     ("gpu", "GPU Vulkan", check_gpu),
     ("luts", "LUTs de película", check_luts),
+    ("calibration", "Calibración de GPU", check_calibration),
 )
 
 

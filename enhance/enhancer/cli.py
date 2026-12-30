@@ -26,6 +26,7 @@ Mejora la calidad de videos y fotos en tu máquina, sin servicios en la nube.
   enhance.py <entrada> <salida> [opciones]    mejora un archivo o una carpeta
   enhance.py doctor                           revisa que todo esté instalado
   enhance.py editor [imagen-o-video]          abre el editor visual de filtros
+  enhance.py benchmark [video]                mide tu GPU y guarda la mejor configuración
 
 La entrada nunca se modifica. Los resultados quedan en <salida>/enhanced/.
 Ctrl+C guarda el avance; repite el mismo comando para continuar."""
@@ -98,6 +99,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _doctor(console)
     if args[:1] == ["editor"]:
         return _editor(args[1:], console)
+    if args[:1] == ["benchmark"]:
+        return _benchmark(args[1:], console)
     filters = _load_filters()
     parsed = build_parser(filters).parse_args(args)
     try:
@@ -235,3 +238,26 @@ def _editor(args: list[str], console: Console) -> int:
         return EXIT_USAGE
     from enhancer.editor.server import serve
     return serve(path, console=console)
+
+
+def _benchmark(args: list[str], console: Console) -> int:
+    """`benchmark [video] [--frames N] [--completo]`: tune the GPU settings for this machine."""
+    parser = SpanishParser(prog="enhance.py benchmark", add_help=False,
+                           usage="enhance.py benchmark [video] [--frames N] [--completo]")
+    parser.add_argument("video", nargs="?", type=Path)
+    parser.add_argument("--frames", type=_integer, default=30)
+    parser.add_argument("--completo", action="store_true")
+    parsed = parser.parse_args(args)
+    if parsed.video is not None and not parsed.video.is_file():
+        console.print(f"[red]Error:[/red] no existe el archivo: {parsed.video}")
+        return EXIT_USAGE
+    from enhancer import benchmark
+    try:
+        return benchmark.main(parsed.video, console, count=parsed.frames,
+                              full=parsed.completo)
+    except tools.ToolMissing as exc:
+        console.print(f"[red]Error:[/red] {exc}")
+        return EXIT_MISSING
+    except KeyboardInterrupt:
+        console.print("\nCancelado.")
+        return EXIT_CANCELLED

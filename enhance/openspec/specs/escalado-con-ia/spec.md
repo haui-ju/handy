@@ -67,15 +67,19 @@ Durante el escalado de video, el sistema SHALL reportar etapas en español y una
 - **THEN** la fracción reportada no retrocede y llega a 1.0 al terminar el último cuadro
 
 ### Requirement: Estimación de costo
-El sistema SHALL estimar el costo relativo de cada archivo en función de los cuadros, los megapíxeles y el modelo, para el plan de `--dry-run` y la barra global.
+El sistema SHALL estimar el costo de cada archivo en función de los cuadros, los megapíxeles y el modelo, para el plan de `--dry-run` y la barra global, usando la velocidad medida en corridas anteriores cuando exista y las constantes por defecto si no.
 
 #### Scenario: Más cuadros, más costo
 - **WHEN** se comparan dos videos de igual resolución y modelo, uno con el doble de cuadros
 - **THEN** el costo estimado del segundo es el doble
 
 #### Scenario: Modelo de calidad más caro
-- **WHEN** se compara el mismo archivo con `quality` y con `fast`
+- **WHEN** se compara el mismo archivo con `quality` y con `fast` sin calibración
 - **THEN** el costo estimado con `quality` es mayor
+
+#### Scenario: Velocidad medida
+- **WHEN** existe una velocidad medida para ese modelo, escala y megapíxeles
+- **THEN** el costo estimado usa esa velocidad
 
 ### Requirement: Errores de herramienta
 El sistema SHALL tratar un fallo de Real-ESRGAN como fallo de ese archivo y un binario ausente como error que aborta la corrida.
@@ -91,3 +95,18 @@ El sistema SHALL tratar un fallo de Real-ESRGAN como fallo de ese archivo y un b
 #### Scenario: Cancelación
 - **WHEN** el usuario cancela con Ctrl+C durante el escalado
 - **THEN** el proceso externo termina y el avance de los tramos ya terminados se conserva
+
+### Requirement: Configuración de GPU calibrada
+El sistema SHALL ejecutar Real-ESRGAN con los hilos (`-j`) y, si el modelo es el medido, el tile (`-t`) guardados por el benchmark; sin calibración MUST usar `-j 1:2:2 -t 0`.
+
+#### Scenario: Con calibración
+- **WHEN** la calibración guarda hilos `2:2:2` y tile `256` para el modelo `fast`
+- **THEN** el comando de Real-ESRGAN lleva `-j 2:2:2 -t 256`
+
+#### Scenario: Otro modelo
+- **WHEN** se usa el modelo `quality` y la calibración se midió con `fast`
+- **THEN** el comando usa los hilos calibrados y `-t 0`
+
+#### Scenario: Sin calibración
+- **WHEN** no existe archivo de calibración
+- **THEN** el comando lleva `-j 1:2:2 -t 0`

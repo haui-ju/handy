@@ -80,3 +80,14 @@ Un chequeo que falle o lance un error inesperado MUST NOT impedir que los demás
 #### Scenario: Herramienta que se cuelga o falla
 - **WHEN** una herramienta externa devuelve error durante un chequeo
 - **THEN** esa fila muestra el error y el resto de las filas se evalúan normalmente
+
+### Requirement: Estado de la calibración
+El diagnóstico SHALL incluir una fila "Calibración de GPU" con ✓, la fecha del benchmark y la configuración elegida cuando existe calibración, o ! sugiriendo `enhance.py benchmark` cuando no existe. Esta fila MUST NOT afectar los modos disponibles ni el código de salida.
+
+#### Scenario: Con calibración
+- **WHEN** existe un archivo de calibración válido
+- **THEN** la fila muestra ✓ con la fecha y los hilos y tile elegidos
+
+#### Scenario: Sin calibración
+- **WHEN** no existe
+- **THEN** la fila muestra ! con `enhance.py benchmark` y el código de salida no cambia

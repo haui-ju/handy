@@ -359,6 +359,33 @@ Es decir, un video de 40 s a 30 fps con `fast` x2 tarda unos 32 minutos, y con `
 - "Real-ESRGAN falló": ejecuta `uv run enhance.py doctor` (¿hay GPU Vulkan? ¿están los modelos?).
 - La estimación de `--dry-run` del tamaño final no conoce el tope de 3840 px.
 
+## Ajuste de la GPU
+
+`enhance.py benchmark` mide Real-ESRGAN (y RIFE, si está instalado) en tu GPU con 30 cuadros
+reales y guarda la configuración más rápida. Tarda unos 5 minutos; conviene no usar la GPU en
+paralelo.
+
+```
+uv run enhance.py benchmark                       # con un clip sintético 576x1024
+uv run enhance.py benchmark video.mp4             # con cuadros de tu video (recomendado)
+uv run enhance.py benchmark video.mp4 --frames 60 # más cuadros, medición más estable
+uv run enhance.py benchmark video.mp4 --completo  # todas las combinaciones tile x hilos
+```
+
+- Prueba tamaños de tile (`-t`: 0 automático, 128, 256, 512) y distribuciones de hilos
+  (`-j carga:proceso:guardado`: 1:2:2, 2:2:2, 1:1:1, 2:4:2, 1:4:2) y muestra los fps de cada una.
+- La configuración por defecto (`-j 1:2:2 -t 0`) se conserva salvo que otra la supere por más de
+  10 %, para no cambiar por ruido de medición.
+- Lo guardado se usa solo: `--mode ai` y `--fps` leen la configuración al ejecutarse. El tile
+  se aplica solo al modelo con el que se midió (`fast`); `quality` usa solo los hilos.
+- **Estimaciones que aprenden:** al terminar cada etapa de IA, se guarda cuántos segundos tardó
+  por megapíxel-cuadro (por modelo, escala y tamaño). La siguiente vez, `--dry-run` y la barra
+  de tiempo usan esa velocidad medida; sin datos usan las constantes de la sección "Modo ai". El
+  plan de `--dry-run` dice si la estimación está calibrada o es la de por defecto.
+- Dónde: `~/.config/enhance/calibracion.json` (fuera del repo; respeta `XDG_CONFIG_HOME`, y la
+  variable `ENHANCE_CALIBRATION` cambia la ruta). Borrarlo equivale a no tener calibración.
+  `uv run enhance.py doctor` muestra si existe y su fecha.
+
 ## Más cuadros por segundo
 
 `--fps N` sube la tasa de cuadros generando cuadros intermedios con IA (RIFE, modelo

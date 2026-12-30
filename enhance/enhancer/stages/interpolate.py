@@ -22,16 +22,19 @@ from __future__ import annotations
 
 import shutil
 import threading
+import time
 from collections.abc import Callable
 from pathlib import Path
 
-from enhancer import frames, tools
+from enhancer import calibration, frames, tools
 from enhancer.options import Options
 from enhancer.probe import MediaInfo
+from enhancer.stages import upscale
 from enhancer.stages.base import Progress, StageContext
 
 BINARY = "rife-ncnn-vulkan"
 MODELS_TOOL = "rife"
+STAGE_KEY = "interpolate"    # key of the learned speeds in the calibration file
 MODEL = "rife-v4.6"
 MAX_FPS = 120
 STEP_INTERPOLATE = "interpolar cuadros"
@@ -93,10 +96,15 @@ def target_counts(n_in: int, lookahead: int, fps: float, target: int) -> tuple[i
     return inputs, rife_count(inputs, fps, target)
 
 
+def gpu_threads() -> str:
+    """Thread layout: the benchmark's choice when there is one, the default otherwise."""
+    return calibration.tool_config("rife", MODEL, calibration.GpuConfig(THREADS)).threads
+
+
 def rife_cmd(in_dir: Path, out_dir: Path, count: int) -> list[str | Path]:
     model = tools.models_dir(MODELS_TOOL) / MODEL
     return [tools.find(BINARY), "-i", in_dir, "-o", out_dir, "-m", model,
-            "-n", str(count), "-f", frames.FRAME_PATTERN, "-g", GPU_ID, "-j", THREADS]
+            "-n", str(count), "-f", frames.FRAME_PATTERN, "-g", GPU_ID, "-j", gpu_threads()]
 
 
 def run_rife(in_dir: Path, out_dir: Path, count: int, ctx: StageContext) -> None:
@@ -146,7 +154,7 @@ def _trim(out_dir: Path, keep: int) -> None:
 
 
 def make_transform(ctx: StageContext, src: Path, info: MediaInfo, target: int,
-                   rife: Rife) -> frames.Transform:
+                   rife: Rife, produced: list[int] | None = None) -> frames.Transform:
     fps = info.fps or 1.0
     chunks = frames.plan_chunks(info)
 
@@ -161,6 +169,8 @@ def make_transform(ctx: StageContext, src: Path, info: MediaInfo, target: int,
         keep = output_count(chunk, target)
         _run_watched(rife, in_dir, out_dir, count, ctx, frames.Where(chunk, len(chunks)))
         _trim(out_dir, keep)
+        if produced is not None:
+            produced.append(keep)
 
     return transform
 
@@ -185,6 +195,15 @@ def _run_watched(rife: Rife, in_dir: Path, out_dir: Path, count: int, ctx: Stage
     report(count)
 
 
+def _input_megapixels(info: MediaInfo, options: Options) -> float:
+    """Megapixels RIFE will really see: the planned info is the original, before the AI scale."""
+    megapixels = info.width * info.height / 1e6
+    if options.mode == "ai":
+        scale = upscale.effective_scale(info, options.scale) or options.scale
+        megapixels *= scale ** 2
+    return megapixels
+
+
 class InterpolateStage:
     name = "interpolate"
 
@@ -198,7 +217,17 @@ class InterpolateStage:
         target = effective_target(options.fps or 1)
         out_frames = (info.duration or 0.0) * target
         megapixels = info.width * info.height / 1e6
+        measured = self._measured(info, options)
+        if measured is not None:
+            return out_frames * _input_megapixels(info, options) * measured
         return out_frames * megapixels * COST_PER_MEGAPIXEL_FRAME
+
+    def is_calibrated(self, info: MediaInfo, options: Options) -> bool:
+        return self._measured(info, options) is not None
+
+    @staticmethod
+    def _measured(info: MediaInfo, options: Options) -> float | None:
+        return calibration.cost(STAGE_KEY, MODEL, 1, _input_megapixels(info, options))
 
     def run(self, src: Path, dst: Path, info: MediaInfo, ctx: StageContext) -> None:
         requested = ctx.options.fps
@@ -208,8 +237,12 @@ class InterpolateStage:
         if target != requested:
             ctx.report(Progress(STEP_INTERPOLATE, None, note=f"--fps limitado a {MAX_FPS}"))
         _check_installed()
-        transform = make_transform(ctx, src, info, target, run_rife)
+        produced: list[int] = []
+        transform = make_transform(ctx, src, info, target, run_rife, produced)
+        started = time.monotonic()
         frames.process_by_chunks(src, dst, info, ctx, transform, float(target))
+        calibration.record(STAGE_KEY, MODEL, 1, info.width * info.height / 1e6,
+                           sum(produced), time.monotonic() - started)
 
 
 def _check_installed() -> None:

@@ -2,17 +2,19 @@
 from __future__ import annotations
 
 import threading
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from enhancer import frames, tools
+from enhancer import calibration, frames, tools
 from enhancer.options import Options
 from enhancer.probe import MediaInfo
 from enhancer.stages.base import Progress, StageContext
 
 BINARY = "realesrgan-ncnn-vulkan"
 MODELS_TOOL = "realesrgan"
+STAGE_KEY = "upscale"        # key of the learned speeds in the calibration file
 STEP_SCALE = "escalar con IA"
 STEP_ORIENT = "orientar imagen"
 GPU_ID = "0"
@@ -71,9 +73,15 @@ def output_size(info: MediaInfo, scale: int) -> tuple[int, int]:
     return (shown.width * scale) // 2 * 2, (shown.height * scale) // 2 * 2
 
 
+def gpu_config(spec: ModelSpec) -> calibration.GpuConfig:
+    """Threads and tile: the benchmark's choice when there is one, the defaults otherwise."""
+    return calibration.tool_config("realesrgan", spec.name, calibration.GpuConfig(THREADS, TILE))
+
+
 def realesrgan_cmd(src: Path, dst: Path, spec: ModelSpec, scale: int) -> list[str | Path]:
+    config = gpu_config(spec)
     return [tools.find(BINARY), "-i", src, "-o", dst, "-n", spec.name, "-s", str(scale),
-            "-f", "png", "-g", GPU_ID, "-j", THREADS, "-t", TILE,
+            "-f", "png", "-g", GPU_ID, "-j", config.threads, "-t", config.tile,
             "-m", tools.models_dir(MODELS_TOOL)]
 
 
@@ -122,10 +130,24 @@ class UpscaleStage:
     def weight(self, info: MediaInfo, options: Options) -> float:
         spec = MODELS[options.model]
         scale = effective_scale(info, options.scale) or options.scale
-        surcharge = REDUCTION_SURCHARGE if native_scale(spec, scale) != scale else 1.0
         megapixels = info.width * info.height / 1e6
+        measured = self._measured(info, options)
+        if measured is not None:
+            return (info.frame_count or 1) * megapixels * measured
+        surcharge = REDUCTION_SURCHARGE if native_scale(spec, scale) != scale else 1.0
         pixels = (native_scale(spec, scale) / spec.ref_scale) ** 2
         return (info.frame_count or 1) * megapixels * spec.cost * pixels * surcharge
+
+    def is_calibrated(self, info: MediaInfo, options: Options) -> bool:
+        return self._measured(info, options) is not None
+
+    @staticmethod
+    def _measured(info: MediaInfo, options: Options) -> float | None:
+        if info.kind != "video":
+            return None
+        spec = MODELS[options.model]
+        scale = effective_scale(info, options.scale) or options.scale
+        return calibration.cost(STAGE_KEY, spec.name, scale, info.width * info.height / 1e6)
 
     def run(self, src: Path, dst: Path, info: MediaInfo, ctx: StageContext) -> None:
         scale = effective_scale(info, ctx.options.scale)
@@ -142,9 +164,13 @@ class UpscaleStage:
 
     def _run_video(self, src: Path, dst: Path, info: MediaInfo, ctx: StageContext,
                    spec: ModelSpec, scale: int) -> None:
-        transform = _make_transform(ctx, spec, scale, len(frames.plan_chunks(info)))
+        done: list[int] = []
+        transform = _make_transform(ctx, spec, scale, len(frames.plan_chunks(info)), done)
+        started = time.monotonic()
         frames.process_by_chunks(src, dst, info, ctx, transform, info.fps or 1.0,
                                  video_filter=downscale_filter(info, spec, scale))
+        calibration.record(STAGE_KEY, spec.name, scale, info.width * info.height / 1e6,
+                           sum(done), time.monotonic() - started)
 
     def _run_image(self, src: Path, dst: Path, info: MediaInfo, ctx: StageContext,
                    spec: ModelSpec, scale: int) -> None:
@@ -163,8 +189,8 @@ class UpscaleStage:
                  "-frames:v", "1", dst])
 
 
-def _make_transform(ctx: StageContext, spec: ModelSpec, scale: int,
-                    total_chunks: int) -> frames.Transform:
+def _make_transform(ctx: StageContext, spec: ModelSpec, scale: int, total_chunks: int,
+                    done: list[int] | None = None) -> frames.Transform:
     def transform(in_dir: Path, out_dir: Path, chunk: frames.Chunk) -> None:
         total = frames.count_frames(in_dir)
 
@@ -185,5 +211,7 @@ def _make_transform(ctx: StageContext, spec: ModelSpec, scale: int,
             stop.set()
             watcher.join()
         report(total)
+        if done is not None:
+            done.append(total)
 
     return transform

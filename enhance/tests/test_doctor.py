@@ -93,7 +93,8 @@ def by_key(results):
 
 def test_everything_ok(full_env):
     results = by_key(doctor.run_checks())
-    assert all(r.status == "ok" for r in results.values())
+    assert all(r.status == "ok" for key, r in results.items() if key != "calibration")
+    assert results["calibration"].status == "warn"      # informative; never blocks a mode
     assert doctor.available_modes(list(results.values())) == ["clean", "ai", "fps"]
 
 

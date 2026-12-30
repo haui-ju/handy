@@ -10,6 +10,14 @@ import pytest
 HAS_FFMPEG = shutil.which("ffmpeg") is not None and shutil.which("ffprobe") is not None
 needs_ffmpeg = pytest.mark.skipif(not HAS_FFMPEG, reason="ffmpeg/ffprobe no instalado")
 
+@pytest.fixture(autouse=True)
+def isolated_calibration(tmp_path_factory: pytest.TempPathFactory,
+                         monkeypatch: pytest.MonkeyPatch) -> None:
+    """Tests never read or write the user's real GPU calibration file."""
+    monkeypatch.setenv("ENHANCE_CALIBRATION",
+                       str(tmp_path_factory.mktemp("calibration") / "calibracion.json"))
+
+
 SIZE = "160x120"
 DURATION = "2"
 

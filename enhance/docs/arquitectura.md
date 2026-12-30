@@ -60,6 +60,8 @@ enhance/
 │   ├── runner.py           # recorre Jobs, arma la cadena de etapas, maneja errores
 │   ├── ui.py               # pantalla rich (progreso, activos, listos)
 │   ├── doctor.py           # chequeo de dependencias y GPU Vulkan
+│   ├── calibration.py      # ajuste de GPU y velocidades aprendidas (calibracion.json)
+│   ├── benchmark.py        # subcomando `benchmark`: mide tile/hilos y guarda la mejor config
 │   ├── encode.py           # argumentos comunes de encode final y mux de audio
 │   ├── frames.py           # extraer/reensamblar cuadros por tramos (chunks)
 │   └── stages/

@@ -14,7 +14,7 @@ from pathlib import Path
 
 from rich.console import Console
 
-from enhancer import frames, runlog, tools, ui
+from enhancer import calibration, frames, runlog, tools, ui
 from enhancer.discovery import OUTPUT_DIRNAME, Job, discover
 from enhancer.grading import Measured, Share, measure
 from enhancer.options import Options
@@ -182,6 +182,7 @@ def run_batch(
     items = plan_items(discover(input_path, output_root, chain), chain, options)
     if options.dry_run:
         ui.render_plan(console, [(i, estimate_size(i, options)) for i in items])
+        _print_calibration_note(console, items, options)
         return Summary(done=0, skipped=0, failed=0, cancelled=False, elapsed=0.0, log_path=None)
     if not items:
         console.print("No hay nada que procesar: la entrada no contiene fotos ni videos.")
@@ -196,6 +197,15 @@ def run_batch(
         return _Batch(items, options, journal, screen, cancel, output_root,
                       list(sys.argv if argv is None else argv),
                       (preview_seconds, choose_seconds)).run()
+
+
+def _print_calibration_note(console: Console, items: list[PlanItem], options: Options) -> None:
+    """Dry-run hook: say whether the AI stages' estimate is measured or the default."""
+    flags = [stage.is_calibrated(item.info, options) for item in items if item.runs and item.info
+             for stage in item.stages if hasattr(stage, "is_calibrated")]
+    note = calibration.plan_note(flags)
+    if note:
+        console.print(note, markup=False)
 
 
 @contextmanager
