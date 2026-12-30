@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from enhancer.grading import (
+    DEFAULT_LUT_DIRS,
     FILTERS_DIR,
     Grade,
     Measured,
@@ -19,6 +20,7 @@ from enhancer.grading import (
 from enhancer.grading.schema import Basic, Correction, Detail, Effects, Lut, NoiseReduction
 from tests.conftest import needs_ffmpeg
 
+INCLUDED = load_filters(FILTERS_DIR, DEFAULT_LUT_DIRS).filters
 MEASURED = Measured(gains=(0.95, 1.0, 1.05), black=0.03, white=0.9)
 
 
@@ -83,9 +85,11 @@ def _run(grade: Grade, source: Path, out: Path, *, vulkan: bool) -> None:
 
 
 @needs_ffmpeg
-@pytest.mark.parametrize("name", sorted(p.stem for p in FILTERS_DIR.glob("*.yaml")))
+@pytest.mark.parametrize("name", sorted(INCLUDED))
 def test_every_included_filter_runs(name: str, still: Path, tmp_path: Path) -> None:
-    grade = load_filters(FILTERS_DIR).filters[name]
+    grade = INCLUDED[name]
+    if grade.lut.archivo and (grade.lut.path is None or not grade.lut.path.is_file()):
+        pytest.skip("falta el paquete de LUTs (vendor/luts)")
     _run(grade, still, tmp_path / "o.png", vulkan=False)
 
 
@@ -134,3 +138,50 @@ def test_half_intensity_is_halfway(still: Path, tmp_path: Path) -> None:
 def test_grade_is_frozen() -> None:
     with pytest.raises(dataclasses.FrozenInstanceError):
         Grade(name="x").name = "y"  # type: ignore[misc]
+
+
+def _full_grade() -> Grade:
+    return Grade(
+        name="x",
+        correccion=Correction(antiparpadeo=True, quitar_bloques="suave",
+                              balance_blancos_auto=True, niveles_auto=True),
+        basico=Basic(exposicion=0.3, contraste=10, claridad=10),
+        detalle=Detail(reduccion_ruido=NoiseReduction(luminancia=10)),
+        efectos=Effects(vineta=-10, granulado=5))
+
+
+def test_pre_and_post_split_the_work_without_repeating() -> None:
+    from enhancer.grading import build_post, build_pre
+    grade = _full_grade()
+    pre = build_pre(grade, MEASURED, vulkan=False).chain
+    post = build_post(grade, MEASURED, vulkan=False).chain
+    for token in ("deflicker", "hqdn3d", "colorchannelmixer", "colorlevels"):
+        assert token in pre and token not in post
+    for token in ("exposure", "eq=", "unsharp", "vignette", "noise="):
+        assert token in post and token not in pre
+    assert pre.endswith("format=rgb24") and post.startswith("format=gbrp16le")
+    assert post.endswith("noise=" + post.split("noise=")[1])
+
+
+def test_pre_is_empty_without_corrections_and_post_without_look() -> None:
+    from enhancer.grading import build_post, build_pre
+    assert build_pre(Grade(name="x", basico=Basic(exposicion=0.3)), MEASURED,
+                     vulkan=False).chain == ""
+    only_fix = Grade(name="x", correccion=Correction(balance_blancos_auto=True))
+    assert build_post(only_fix, MEASURED, vulkan=False).chain == ""
+    assert build_pre(only_fix, MEASURED, vulkan=False).chain != ""
+
+
+def test_share_whole_is_build_graph() -> None:
+    from enhancer.grading import Share, build_share
+    grade = _full_grade()
+    whole = build_share(Share(grade, MEASURED, True, True), vulkan=False)
+    assert whole == build_graph(grade, MEASURED, vulkan=False)
+
+
+def test_pre_and_post_vulkan_flags_follow_their_own_filters() -> None:
+    from enhancer.grading import build_post, build_pre
+    grade = Grade(name="x", detalle=Detail(
+        reduccion_ruido=NoiseReduction(luminancia=20, calidad="alta")))
+    assert build_pre(grade, None, vulkan=True).needs_vulkan
+    assert not build_post(grade, None, vulkan=True).needs_vulkan

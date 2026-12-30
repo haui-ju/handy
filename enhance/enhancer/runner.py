@@ -8,7 +8,7 @@ import threading
 import time
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
@@ -16,10 +16,11 @@ from rich.console import Console
 
 from enhancer import frames, runlog, tools, ui
 from enhancer.discovery import OUTPUT_DIRNAME, Job, discover
+from enhancer.grading import Measured, Share, measure
 from enhancer.options import Options
 from enhancer.probe import MediaInfo, ProbeError, probe
 from enhancer.runlog import MediaFacts, Outcome, RunLog
-from enhancer.stages import build_chain, clean, interpolate, upscale
+from enhancer.stages import assign_filter, build_chain, clean, interpolate, upscale
 from enhancer.stages import filter as filter_stage
 from enhancer.stages.base import NullTrace, Progress, Report, Stage, StageContext, Trace
 from enhancer.state import Journal
@@ -40,6 +41,12 @@ class PlanItem:
     skip: str | None               # Spanish reason when nothing will run
     failed: bool = False           # True when skip holds a read error on a video
     weight: float = 0.0
+    roles: dict[str, tuple[bool, bool]] = field(default_factory=dict)   # stage -> (pre, post)
+
+    @property
+    def absorbed(self) -> bool:
+        """True when the filter rides inside other stages (no `filter` stage in `stages`)."""
+        return bool(self.roles) and filter_stage.FilterStage.name not in self.roles
 
     @property
     def runs(self) -> bool:
@@ -79,7 +86,11 @@ def _plan_one(job: Job, chain: list[Stage], options: Options) -> PlanItem:
     active = tuple(s for s, reason in reasons if reason is None)
     if not active:
         return PlanItem(job, info, (), reasons[0][1] or "sin etapas aplicables")
-    return PlanItem(job, info, active, None, weight=sum(s.weight(info, options) for s in active))
+    stages, roles = assign_filter(list(active), info)
+    weight = sum(s.weight(info, options) for s in stages)
+    if roles and filter_stage.FilterStage.name not in roles:
+        weight += filter_stage.absorbed_weight(info, options)
+    return PlanItem(job, info, tuple(stages), None, weight=weight, roles=roles)
 
 
 def describe(item: PlanItem, options: Options) -> FileMeta:
@@ -91,18 +102,18 @@ def describe(item: PlanItem, options: Options) -> FileMeta:
                                  or options.scale) if "upscale" in names
              else (shown.width, shown.height))
     return FileMeta(before=f"{shown.width}x{shown.height}", after=f"{after[0]}x{after[1]}",
-                    mode=_mode_text(names, options),
+                    mode=_mode_text(names, options, item.absorbed),
                     device="GPU (Vulkan)" if names & {"upscale", "interpolate"} else "CPU",
                     frames=item.info.frame_count, steps=_expected_steps(item, names, options))
 
 
-def _mode_text(names: set[str], options: Options) -> str:
+def _mode_text(names: set[str], options: Options, absorbed: bool = False) -> str:
     parts = []
     if "upscale" in names:
         parts.append(f"ai · {upscale.MODELS[options.model].name} x{options.scale}")
     if "clean" in names:
         parts.append(f"clean · {options.preset}" + (" + estabilizar" if options.stabilize else ""))
-    if "filter" in names:
+    if "filter" in names or absorbed:
         parts.append(f"filtro · {options.filter_name}")
     if "interpolate" in names:
         parts.append(f"{options.fps} fps · {interpolate.MODEL}")
@@ -112,10 +123,11 @@ def _mode_text(names: set[str], options: Options) -> str:
 def _expected_steps(item: PlanItem, names: set[str], options: Options) -> tuple[str, ...]:
     assert item.info is not None
     applying = _filter_steps(options) if "filter" in names else []
+    measuring = _measure_steps(options) if item.absorbed else []
     if item.info.kind == "image":
         scaling = [upscale.STEP_ORIENT, upscale.STEP_SCALE] if "upscale" in names else []
         return tuple(scaling + applying)
-    steps: list[str] = []
+    steps: list[str] = list(measuring)
     if "clean" in names:
         steps += [clean.LABEL_ANALYZE] if options.stabilize else []
         steps.append(clean.LABEL_CLEAN)
@@ -133,6 +145,12 @@ def _filter_steps(options: Options) -> list[str]:
     grade = options.filter_grade
     measuring = grade is not None and filter_stage.needs_measure(grade)
     return ([filter_stage.STEP_MEASURE] if measuring else []) + [filter_stage.STEP_APPLY]
+
+
+def _measure_steps(options: Options) -> list[str]:
+    grade = options.filter_grade
+    measuring = grade is not None and filter_stage.needs_measure(grade)
+    return [filter_stage.STEP_MEASURE] if measuring else []
 
 
 def estimate_size(item: PlanItem, options: Options) -> tuple[int, int] | None:
@@ -295,13 +313,15 @@ class _Batch:
         job, current, info = item.job, item.job.src, item.info
         assert info is not None
         last = len(item.stages) - 1
+        measured = self._measure_once(item, log) if item.roles else None
         for index, stage in enumerate(item.stages):
             target = (_part_path(job.dst) if index == last
                       else self._intermediate(job, index, stage, info))
             target.parent.mkdir(parents=True, exist_ok=True)
             trace: Trace = log if log is not None else NullTrace()
             ctx = StageContext(self.options, self.journal.workdir(job.rel, stage.name),
-                               self.cancel, self._reporter(item, log), trace)
+                               self.cancel, self._reporter(item, log), trace,
+                               self._share(item, stage, measured))
             stage.run(current, target, info, ctx)
             current = target
             if index < last:
@@ -311,6 +331,28 @@ class _Batch:
         os.utime(job.dst, ns=(st.st_atime_ns, st.st_mtime_ns))
         self.journal.mark(job.rel, "done")
         self.journal.clear_work(job.rel)
+
+    def _measure_once(self, item: PlanItem, log: RunLog | None) -> Measured | None:
+        """Measure the automatic color on the ORIGINAL file, once, for every stage."""
+        grade = self.options.filter_grade
+        assert grade is not None and item.info is not None
+        if not filter_stage.needs_measure(grade):
+            return None
+        report = self._reporter(item, log)
+        report(Progress(filter_stage.STEP_MEASURE, 0.0))
+        trace: Trace = log if log is not None else NullTrace()
+        ctx = StageContext(self.options, self.journal.workdir(item.job.rel, "chain"),
+                           self.cancel, report, trace)
+        measured = measure(item.job.src, item.info, ctx)
+        report(Progress(filter_stage.STEP_MEASURE, 0.0))
+        return measured
+
+    def _share(self, item: PlanItem, stage: Stage, measured: Measured | None) -> Share | None:
+        roles = item.roles.get(stage.name)
+        grade = self.options.filter_grade
+        if roles is None or grade is None:
+            return None
+        return Share(grade, measured, *roles)
 
     def _intermediate(self, job: Job, index: int, stage: Stage, info: MediaInfo) -> Path:
         return self.journal.workdir(job.rel, "chain") / f"inter_{index}{stage.output_suffix(info)}"

@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Protocol
 
 from enhancer import tools
+from enhancer.grading import Share
 from enhancer.options import Options
 from enhancer.probe import MediaInfo
 
@@ -55,6 +56,7 @@ class StageContext:
     cancel: threading.Event
     report: Report
     trace: Trace = field(default_factory=NullTrace)
+    share: Share | None = None    # part of the filter this stage applies (None: no filter work)
 
     def run(self, cmd: Sequence[str | Path], on_line: Callable[[str], None] | None = None,
             cwd: Path | None = None) -> None:

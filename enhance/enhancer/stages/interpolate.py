@@ -126,10 +126,11 @@ def _next_chunk(src_chunks: list[frames.Chunk], chunk: frames.Chunk) -> frames.C
 def _add_lookahead(src: Path, nxt: frames.Chunk, wanted: int, in_dir: Path, first_number: int,
                    ctx: StageContext, fps: float) -> int:
     """Copy the first `wanted` frames of the next chunk into `in_dir`; return how many."""
+    pre = frames.share_graphs(ctx)[0]
     scratch = in_dir.parent / "lookahead"
     probe_chunk = frames.Chunk(nxt.index, nxt.start, wanted / fps)
     try:
-        frames.extract(src, probe_chunk, scratch, ctx, fps=fps)
+        frames.extract(src, probe_chunk, scratch, ctx, fps=fps, pre=pre)
         picked = sorted(scratch.glob("*.png"))[:wanted]
         for offset, png in enumerate(picked):
             shutil.copyfile(png, in_dir / (frames.FRAME_PATTERN % (first_number + offset)))

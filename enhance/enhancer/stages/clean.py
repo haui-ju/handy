@@ -5,7 +5,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from enhancer import encode, tools
+from enhancer import encode, tools, vulkan
+from enhancer.grading import build_share, ffmpeg_args
 from enhancer.options import Options
 from enhancer.probe import MediaInfo
 from enhancer.stages.base import Progress, StageContext
@@ -130,14 +131,26 @@ def _clean_pass(src: Path, dst: Path, info: MediaInfo, ctx: StageContext,
     """Single-pass denoise/sharpen encode; with `trf` it also applies the stabilization."""
     start = ANALYZE_SHARE if trf else 0.0
     ctx.workdir.mkdir(parents=True, exist_ok=True)
-    cmd = [tools.find("ffmpeg"), "-hide_banner", "-nostdin", "-y", "-i", src.resolve(),
-           *encode.mux_args(src.resolve()),
-           "-vf", build_filters(info, ctx.options, trf=trf),
+    chain, hardware = _full_chain(info, ctx, trf)
+    cmd = [tools.find("ffmpeg"), "-hide_banner", "-nostdin", "-y", *hardware,
+           "-i", src.resolve(), *encode.mux_args(src.resolve()),
+           "-vf", chain,
            *encode.video_args(ctx.options), *encode.audio_args(info),
            "-progress", "pipe:1", "-nostats", dst.resolve()]
     on_line = _seconds_progress(ctx, info, LABEL_CLEAN, start, 1.0 - start)
     ctx.report(Progress(LABEL_CLEAN, start, unit=SECONDS, done=0.0, total=info.duration or 0.0))
     ctx.run(cmd, on_line=on_line, cwd=ctx.workdir)
+
+
+def _full_chain(info: MediaInfo, ctx: StageContext, trf: str | None) -> tuple[str, list[str]]:
+    """The cleaning filters followed by the part of the user's filter this stage absorbs
+    (all of it when nothing comes after clean), and the hardware args that part needs."""
+    chain = build_filters(info, ctx.options, trf=trf)
+    if ctx.share is None:
+        return chain, []
+    graph = build_share(ctx.share, vulkan=vulkan.available())
+    joined = ",".join(part for part in (chain, graph.chain) if part)
+    return joined, ffmpeg_args(graph)[0]
 
 
 def _seconds_progress(ctx: StageContext, info: MediaInfo, step: str, start: float,

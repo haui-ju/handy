@@ -7,6 +7,8 @@ Public API of the `enhancer.grading` package (re-exported by `__init__`):
 - `analysis.measure(src, info, run, samples=5) -> Measured` and
   `analysis.measure_frames(paths) -> Measured` (white balance gains and levels, measured once).
 - `build_graph(grade, measured, *, vulkan) -> Graph` and `ffmpeg_args(graph)`.
+- `build_pre` / `build_post` split that graph in two (technical correction before the AI, look
+  at chunk assembly); `Share` + `build_share` say which part a stage absorbs.
 
 A `Graph` has `chain` (a plain `-vf` string, "" when nothing applies), `extra_inputs` (extra
 `-i` files; always empty today because a HaldCLUT is read inside the chain with `movie=`) and
@@ -40,6 +42,7 @@ from enhancer.grading.schema import Grade
 
 WORKING_FORMAT = mapping.WORKING_FORMAT
 OUTPUT_FORMAT = "yuv420p10le"
+PRE_OUTPUT_FORMAT = "rgb24"          # what the extracted PNG frames hold
 VULKAN_ARGS = ["-init_hw_device", "vulkan=vk:0", "-filter_hw_device", "vk"]
 
 
@@ -60,8 +63,8 @@ def _prepare(grade: Grade, vulkan: bool) -> tuple[list[str], bool]:
     return [mapping.deflicker(grade.correccion), mapping.deblock(grade.correccion), denoise], used
 
 
-def _color(grade: Grade, measured: Measured | None) -> list[str]:
-    """Steps 3-7: corrections, primaries, secondaries and look."""
+def _fixes(grade: Grade, measured: Measured | None) -> list[str]:
+    """Step 3, technical color corrections: measured white balance and levels, zone tint."""
     fix = grade.correccion
     auto: list[str] = []
     if measured is not None:
@@ -69,9 +72,13 @@ def _color(grade: Grade, measured: Measured | None) -> list[str]:
             auto.append(mapping.white_balance(measured.gains))
         if fix.niveles_auto:
             auto.append(mapping.levels(measured.black, measured.white))
+    return [*auto, mapping.zone_tint(fix)]
+
+
+def _look(grade: Grade) -> list[str]:
+    """Steps 4-7: primaries, secondaries and look."""
     b = grade.basico
     return [
-        *auto, mapping.zone_tint(fix),
         mapping.exposure(b), mapping.temperature(b), mapping.tint(b), mapping.basic_curve(b),
         mapping.haze_levels(b), mapping.eq(b), mapping.vibrance(b),
         mapping.user_curve(grade.curva),
@@ -90,19 +97,64 @@ def _finish(grade: Grade, vulkan: bool) -> tuple[list[str], bool]:
     return parts, used
 
 
-def build_graph(grade: Grade, measured: Measured | None, *, vulkan: bool) -> Graph:
-    """Translate `grade` into a filtergraph. `vulkan=False` falls back to CPU nlmeans/deband."""
-    prepare, gpu_denoise = _prepare(grade, vulkan)
-    color = [part for part in _color(grade, measured) if part]
-    finish, gpu_deband = _finish(grade, vulkan)
-    body = [part for part in [*color, *finish] if part]
-    grain = mapping.grain(grade.efectos)
+def _compose(prepare: list[str], body: list[str], grain: str) -> str:
+    """prepare (source format) + body in the working format + grain."""
+    body = [part for part in body if part]
     parts = list(prepare)
     if body:
         parts += [f"format={WORKING_FORMAT}", *body, f"format={OUTPUT_FORMAT}"]
     if grain:
         parts += [f"format={OUTPUT_FORMAT}", grain] if not body else [grain]
-    return Graph(_join(parts), (), gpu_denoise or gpu_deband)
+    return _join(parts)
+
+
+def build_graph(grade: Grade, measured: Measured | None, *, vulkan: bool) -> Graph:
+    """Translate `grade` into a filtergraph. `vulkan=False` falls back to CPU nlmeans/deband."""
+    prepare, gpu_denoise = _prepare(grade, vulkan)
+    finish, gpu_deband = _finish(grade, vulkan)
+    body = [*_fixes(grade, measured), *_look(grade), *finish]
+    chain = _compose(prepare, body, mapping.grain(grade.efectos))
+    return Graph(chain, (), gpu_denoise or gpu_deband)
+
+
+def build_pre(grade: Grade, measured: Measured | None, *, vulkan: bool) -> Graph:
+    """Technical correction applied before the AI: deflicker, deblock, denoise and the measured
+    white balance / levels / zone tint. Outputs `rgb24` when the color block runs (PNG frames)."""
+    prepare, gpu = _prepare(grade, vulkan)
+    fixes = [part for part in _fixes(grade, measured) if part]
+    parts = list(prepare)
+    if fixes:
+        parts += [f"format={WORKING_FORMAT}", *fixes, f"format={PRE_OUTPUT_FORMAT}"]
+    return Graph(_join(parts), (), gpu)
+
+
+def build_post(grade: Grade, measured: Measured | None, *, vulkan: bool) -> Graph:
+    """The look, applied while assembling a chunk: everything `build_pre` does not cover.
+    `build_pre` + `build_post` do the same work as `build_graph`, without repeating a step."""
+    finish, gpu = _finish(grade, vulkan)
+    chain = _compose([], [*_look(grade), *finish], mapping.grain(grade.efectos))
+    return Graph(chain, (), gpu)
+
+
+@dataclass(frozen=True)
+class Share:
+    """The part of a filter that a stage absorbs: `pre` (before the AI) and/or `post` (look)."""
+
+    grade: Grade
+    measured: Measured | None
+    pre: bool
+    post: bool
+
+    def whole(self) -> bool:
+        return self.pre and self.post
+
+
+def build_share(share: Share, *, vulkan: bool) -> Graph:
+    """Graph for what `share` covers: pre+post together is exactly `build_graph`."""
+    if share.whole():
+        return build_graph(share.grade, share.measured, vulkan=vulkan)
+    build = build_pre if share.pre else build_post
+    return build(share.grade, share.measured, vulkan=vulkan)
 
 
 def ffmpeg_args(graph: Graph) -> tuple[list[str], list[str]]:

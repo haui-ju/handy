@@ -74,8 +74,12 @@ campo `nombre:` debe ser igual al del archivo). Cada control, rango y efecto est
 [filtros/README.md](filtros/README.md). Editar un valor reprocesa lo hecho con ese filtro; editar
 solo comentarios no.
 
-Costo de tiempo (video vertical 576x1024, 10 s, modo clean light, esta máquina, `--log`): el filtro
-es un encode extra a 10 bits. Con `invierno` (ruido rápido) tardó 10,6 s de filtro + 0,9 s de medir
+Costo de tiempo: el filtro ya no es una pasada extra. Con `--mode ai` (o `--fps`) la corrección
+técnica (ruido, bloques, balance) se aplica al extraer los cuadros, antes de la IA, y el look al armar
+cada tramo, dentro de la misma codificación; con `clean` sin `--fps` se funde en la pasada de limpieza.
+Solo las fotos y los videos sin ninguna otra etapa usan una pasada propia. El color se mide una vez,
+sobre el original. Referencia de la versión anterior (video vertical 576x1024, 10 s, modo clean light,
+con `--log`), cuando el filtro era un encode extra a 10 bits: con `invierno` (ruido rápido) tardó 10,6 s de filtro + 0,9 s de medir
 el color (0,94 × tiempo real) sobre 5,7 s de limpieza; con `sobrio` (reducción de ruido de calidad
 alta en la GPU) 26,6 s de filtro (0,38 × tiempo real). Las vistas previas de los 14 filtros tardan
 unos 8 s. Mira el reparto exacto con `--log`.

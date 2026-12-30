@@ -26,6 +26,7 @@ MEASURE_SHARE = 0.05         # fraction of the stage bar used by the one-time me
 REFERENCE_PIXELS = 1920 * 1080
 BASE_COST = 2.5              # encode seconds per video second at 1080p (10-bit HEVC, CRF 18)
 IMAGE_COST = 1.0
+ABSORBED_COST = 0.3         # extra per video second when the grade rides an existing encode
 EXTRA_COSTS = {"denoise_fast": 0.3, "denoise_high": 6.0, "clarity": 0.8, "lut": 0.6,
                "deband": 0.4, "measure": 2.0}
 
@@ -33,6 +34,15 @@ EXTRA_COSTS = {"denoise_fast": 0.3, "denoise_high": 6.0, "clarity": 0.8, "lut": 
 def needs_measure(grade: Grade) -> bool:
     """Automatic white balance / levels need a one-time measurement of the file."""
     return grade.correccion.balance_blancos_auto or grade.correccion.niveles_auto
+
+
+def absorbed_weight(info: MediaInfo, options: Options) -> float:
+    """Estimated seconds the filter adds when a stage applies it inside its own encode."""
+    grade = options.filter_grade
+    if grade is None or info.kind != "video":
+        return 0.0
+    pixels = info.width * info.height
+    return (info.duration or 0.0) * pixels / REFERENCE_PIXELS * (ABSORBED_COST + _extra_cost(grade))
 
 
 def _extra_cost(grade: Grade) -> float:
@@ -80,7 +90,18 @@ class FilterStage:
             raise
 
 
+def measure_original(src: Path, info: MediaInfo, grade: Grade,
+                     ctx: StageContext) -> Measured | None:
+    """Measure the automatic corrections once (None when the grade needs none)."""
+    if not needs_measure(grade):
+        return None
+    return measure(src, info, ctx)
+
+
 def _measured(src: Path, info: MediaInfo, grade: Grade, ctx: StageContext) -> Measured | None:
+    """Measured values; the runner already measured the ORIGINAL file (`ctx.share`)."""
+    if ctx.share is not None:
+        return ctx.share.measured
     if not needs_measure(grade):
         return None
     ctx.report(Progress(STEP_MEASURE, 0.0))

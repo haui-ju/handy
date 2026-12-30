@@ -353,6 +353,28 @@ Hallazgos de ffmpeg 9.1 que condicionan el diseño: `colorlevels` está roto en 
 10 bits (la claridad y la textura corren en `yuv444p` de 8 bits, solo luma, con 13x13 como máximo);
 `deflicker` deja negro un cuadro suelto; en `vignette` un ángulo mayor oscurece más.
 
+### El filtro en dos fases (change `filtro-en-tramos`)
+
+`build_graph` se divide en `build_pre(grade, measured, *, vulkan)` (corrección técnica:
+antiparpadeo, quitar bloques, ruido, balance y niveles medidos, tinte por zonas; sale en `rgb24`
+porque son cuadros PNG) y `build_post(...)` (el look: todo lo demás, en `gbrp16le` y de vuelta a
+`yuv420p10le`). `Share(grade, measured, pre, post)` dice qué parte absorbe una etapa y
+`build_share(share, *, vulkan)` devuelve su grafo (pre + post juntos es exactamente
+`build_graph`, que siguen usando las fotos y las vistas previas).
+
+El filtro no es una pasada aparte cuando hay una etapa que ya codifica el video. El runner decide
+por archivo (`stages.assign_filter`) y deja un `Share` en `StageContext.share`:
+
+- el `pre` lo recibe la primera etapa que lo puede absorber (clean, upscale o interpolate): las
+  etapas por tramos lo aplican en `frames.extract` (antes de la IA; también a los cuadros de
+  anticipación de RIFE) y clean lo funde en su pasada;
+- el `post` lo recibe la última (`frames.assemble`, tras la reducción lanczos y antes del recorte
+  a medidas pares, en la misma codificación del tramo; o clean si nada le sigue);
+- `FilterStage` solo queda para las fotos y para los videos sin etapa que lo absorba;
+- la medición automática se hace una vez, sobre el **original**, en el runner.
+
+El video se codifica una sola vez por tramo. El antiparpadeo trabaja dentro de cada tramo de 10 s.
+
 ## Decisiones transversales
 
 - **Binarios precompilados en `vendor/`, no AUR.** La carpeta queda autocontenida y con
