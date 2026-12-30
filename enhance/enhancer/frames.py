@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
 
-from enhancer import encode, tools, vulkan
+from enhancer import encode, stabilize, tools, vulkan
 from enhancer.grading import Graph, Share, build_share, ffmpeg_args
 from enhancer.probe import MediaInfo
 from enhancer.stages.base import Progress, StageContext
@@ -29,6 +29,7 @@ SEEK_MARGIN = 0.25          # fraction of a frame subtracted from -ss so the fir
 STEP_EXTRACT = "extraer cuadros"
 STEP_ASSEMBLE = "armar tramo"
 STEP_CONCAT = "unir tramos y audio"
+STEP_ANALYZE = "analizando movimiento"
 
 Transform = Callable[[Path, Path, "Chunk"], None]
 
@@ -75,23 +76,69 @@ def share_graphs(ctx: StageContext) -> tuple[Graph | None, Graph | None]:
     return (pre if pre and pre.chain else None), (post if post and post.chain else None)
 
 
+@dataclass(frozen=True)
+class Stabilizer:
+    """Motion analysis of the whole video, shared by every chunk (see stabilize.py)."""
+
+    trf: Path
+    strength: stabilize.Strength
+    zoom: float                 # percent, computed once for the whole video
+    total: int                  # frames of the whole video at the working fps
+
+
 def extract(src: Path, chunk: Chunk, out_dir: Path, ctx: StageContext, *, fps: float,
-            pre: Graph | None = None) -> int:
+            pre: Graph | None = None, stabilizer: Stabilizer | None = None) -> int:
     """Write the chunk's frames as frame_000001.png... at constant `fps`; return how many.
 
-    Frames come out upright (ffmpeg autorotate) and without audio. `pre` is the technical
-    correction (denoise, deblock...) applied to every frame on the way out.
+    Frames come out upright (ffmpeg autorotate) and without audio. `stabilizer` aligns the
+    motion correction with the chunk (margin frames, trf slice, global zoom) and runs before
+    `pre`, the technical correction (denoise, deblock...) applied to every frame on the way out.
     """
     out_dir.mkdir(parents=True, exist_ok=True)
     first, count = frame_span(chunk, fps)
-    seek = max(0.0, (first - SEEK_MARGIN) / fps)
+    decode_first, wanted, steps = first, count, [f"fps={rate(fps)}"]
+    cwd = None
+    if stabilizer:
+        plan = stabilize.plan_chunk(first, count, stabilizer.total, stabilizer.strength)
+        cwd = out_dir.resolve().parent          # the slice lives next to the chunk, by name
+        piece = stabilize.slice_trf(stabilizer.trf, cwd / f"c{first}.trf", plan,
+                                    stabilizer.strength, stabilizer.total)
+        steps.append(stabilize.chunk_filter(Path(piece.name), plan, stabilizer.strength,
+                                            stabilizer.zoom))
+        decode_first, wanted = plan.decode_first, plan.count
+    if pre:
+        steps.append(pre.chain)
+    seek = max(0.0, (decode_first - SEEK_MARGIN) / fps)
     hardware = ffmpeg_args(pre)[0] if pre else []
-    chain = f"fps={rate(fps)},{pre.chain}" if pre else f"fps={rate(fps)}"
     cmd = [tools.find("ffmpeg"), "-v", "error", "-nostdin", "-y", *hardware, "-ss", f"{seek:.6f}",
-           "-i", src, "-an", "-sn", "-vf", chain, "-fps_mode", "cfr",
-           "-frames:v", str(count), "-start_number", "1", out_dir / FRAME_PATTERN]
-    ctx.run(cmd)
+           "-i", src.resolve() if cwd else src, "-an", "-sn", "-vf", ",".join(steps),
+           "-fps_mode", "cfr", "-frames:v", str(wanted), "-start_number", "1",
+           (out_dir / FRAME_PATTERN).resolve() if cwd else out_dir / FRAME_PATTERN]
+    ctx.run(cmd, cwd=cwd)
     return count_frames(out_dir)
+
+
+def prepare_stabilizer(src: Path, info: MediaInfo, ctx: StageContext) -> Stabilizer | None:
+    """Analyse the motion once before the chunks (None when this stage must not stabilize)."""
+    if not ctx.options.stabilize or ctx.skip_stabilize or info.kind != "video":
+        return None
+    strength = stabilize.resolve(ctx.options.stabilize)
+    stabilize.require(ctx.run)
+    fps = info.fps or 1.0
+    duration = info.duration or 0.0
+    if not stabilize.is_analyzed(ctx.workdir, strength):
+        ctx.report(Progress(STEP_ANALYZE, 0.0, unit="s", done=0.0, total=duration))
+
+    def report(fraction: float) -> None:
+        ctx.report(Progress(STEP_ANALYZE, 0.0, unit="s", done=fraction * duration, total=duration))
+
+    trf = stabilize.analyze(src, ctx.workdir, strength, ctx.run, fps=rate(fps),
+                            on_line=tools.ffmpeg_progress(duration, report))
+    zoom = stabilize.probe_zoom(src, trf, strength, ctx.run)
+    stats = stabilize.motion_stats(trf, strength, zoom)
+    ctx.report(Progress(stabilize.STEP_RESULT, None, motion=stats))
+    last = plan_chunks(info)[-1]
+    return Stabilizer(trf, strength, zoom, round((last.start + last.duration) * fps))
 
 
 def count_frames(directory: Path) -> int:
@@ -133,7 +180,8 @@ def concat(parts: Sequence[Path], audio_source: Path, info: MediaInfo, dst: Path
 
 def process_by_chunks(src: Path, dst: Path, info: MediaInfo, ctx: StageContext,
                       transform: Transform, out_fps: float,
-                      video_filter: str | None = None) -> None:
+                      video_filter: str | None = None,
+                      stabilizer: Stabilizer | None = None) -> None:
     """For each pending chunk: extract -> transform(in_dir, out_dir, chunk) -> assemble.
 
     `transform` must leave frames named `frame_%06d.png` in `out_dir`. `out_fps` is the
@@ -151,7 +199,7 @@ def process_by_chunks(src: Path, dst: Path, info: MediaInfo, ctx: StageContext,
         if _is_done(part):
             continue
         _run_chunk(src, chunk, part, len(chunks), ctx, transform, (fps, out_fps),
-                   video_filter, graphs)
+                   video_filter, graphs, stabilizer)
     _check_cancel(ctx)
     ctx.report(Progress(STEP_CONCAT, 1.0))
     concat(parts, src, info, dst, ctx)
@@ -181,7 +229,8 @@ def _report_reused(chunks: Sequence[Chunk], parts: Sequence[Path], ctx: StageCon
 
 def _run_chunk(src: Path, chunk: Chunk, part: Path, total: int, ctx: StageContext,
                transform: Transform, rates: tuple[float, float], video_filter: str | None,
-               graphs: tuple[Graph | None, Graph | None]) -> None:
+               graphs: tuple[Graph | None, Graph | None],
+               stabilizer: Stabilizer | None = None) -> None:
     fps, out_fps = rates
     pre, post = graphs
     work = ctx.workdir / "chunks" / str(chunk.index)
@@ -192,7 +241,7 @@ def _run_chunk(src: Path, chunk: Chunk, part: Path, total: int, ctx: StageContex
     where = Where(chunk, total)
     expected = frame_span(chunk, fps)[1]
     ctx.report(where.event(STEP_EXTRACT, chunk.index / total, 0, expected))
-    extracted = extract(src, chunk, in_dir, ctx, fps=fps, pre=pre)
+    extracted = extract(src, chunk, in_dir, ctx, fps=fps, pre=pre, stabilizer=stabilizer)
     ctx.report(where.event(STEP_EXTRACT, (chunk.index + 0.05) / total, extracted, extracted))
     _check_cancel(ctx)
     transform(in_dir, out_dir, chunk)

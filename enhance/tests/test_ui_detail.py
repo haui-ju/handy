@@ -93,7 +93,7 @@ def text_has(screen, needle):
 
 
 def test_panel_for_clean_shows_pass_seconds_and_real_time_multiple():
-    meta = FileMeta("640x360", "640x360", "clean · medium + estabilizar", "CPU",
+    meta = FileMeta("640x360", "640x360", "clean · medium + estabilizar normal", "CPU",
                     steps=("analizando movimiento", "limpiando"))
     screen, clock = screen_for(meta)
     screen.report("video.mp4", Progress("analizando movimiento", 0.4, unit="s", done=30.0,

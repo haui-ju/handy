@@ -6,6 +6,7 @@ import json
 from dataclasses import asdict, dataclass
 from typing import Literal
 
+from enhancer import stabilize as stab
 from enhancer.grading import NORMAL, Grade, fingerprint, is_identity
 
 MODES = ("clean", "ai")
@@ -23,7 +24,7 @@ class OptionsError(ValueError):
 class Options:
     mode: Literal["clean", "ai"] = "clean"
     preset: Literal["light", "medium", "strong"] = "medium"
-    stabilize: bool = False
+    stabilize: str | None = None      # strength name (suave, normal, fuerte, tripode) or off
     scale: Literal[2, 3, 4] = 2
     model: Literal["fast", "quality"] = "fast"
     fps: int | None = None
@@ -34,6 +35,15 @@ class Options:
     filter_grade: Grade | None = None
 
     def __post_init__(self) -> None:
+        if self.stabilize is True:          # legacy boolean: the old flag meant `normal`
+            object.__setattr__(self, "stabilize", stab.DEFAULT_STRENGTH)
+        elif self.stabilize is False:
+            object.__setattr__(self, "stabilize", None)
+        elif self.stabilize is not None:
+            try:
+                stab.resolve(self.stabilize)
+            except stab.StabilizeError as exc:
+                raise OptionsError(str(exc)) from exc
         _check("--mode", self.mode, MODES)
         _check("--preset", self.preset, PRESETS)
         _check("--scale", self.scale, SCALES)
@@ -55,6 +65,7 @@ class Options:
         The filter counts only when active, through its normalized content (comments excluded).
         """
         data = asdict(self)
+        data["stabilize"] = self.stabilize or False       # keeps the hash of unstabilized runs
         del data["dry_run"], data["log"], data["filter_name"], data["filter_grade"]
         if self.has_filter:
             assert self.filter_grade is not None
@@ -66,7 +77,7 @@ class Options:
 
 
 def _ignored_fields(mode: str) -> tuple[str, ...]:
-    return ("preset", "stabilize") if mode == "ai" else ("scale", "model")
+    return ("preset",) if mode == "ai" else ("scale", "model")
 
 
 def _check(flag: str, value: object, allowed: tuple) -> None:

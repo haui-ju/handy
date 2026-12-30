@@ -5,7 +5,7 @@ from enhancer.options import Options, OptionsError
 
 def test_defaults():
     o = Options()
-    assert (o.mode, o.preset, o.stabilize) == ("clean", "medium", False)
+    assert (o.mode, o.preset, o.stabilize) == ("clean", "medium", None)
     assert (o.scale, o.model) == (2, "fast")
     assert (o.fps, o.crf, o.dry_run) == (None, 18, False)
 
@@ -37,7 +37,7 @@ def test_fingerprint_changes_with_crf_and_fps():
 
 def test_fingerprint_ignores_options_of_the_other_mode():
     assert Options(scale=4, model="quality").fingerprint() == Options().fingerprint()
-    assert Options(mode="ai", preset="strong", stabilize=True).fingerprint() == \
+    assert Options(mode="ai", preset="strong").fingerprint() == \
         Options(mode="ai").fingerprint()
     assert Options(mode="ai", scale=4).fingerprint() != Options(mode="ai").fingerprint()
 
@@ -71,3 +71,21 @@ def test_filter_edit_changes_the_fingerprint_but_description_does_not():
     assert a.fingerprint() != Options().fingerprint()
     assert a.fingerprint() != b.fingerprint()
     assert a.fingerprint() == commented.fingerprint()
+
+
+def test_stabilize_strength_validated_and_legacy_bool_migrated():
+    assert Options(stabilize=True).stabilize == "normal"
+    assert Options(stabilize=False).stabilize is None
+    assert Options(stabilize="fuerte").stabilize == "fuerte"
+    with pytest.raises(OptionsError, match="suave, normal, fuerte, tripode"):
+        Options(stabilize="enorme")
+
+
+def test_fingerprint_includes_stabilization_strength_in_every_mode():
+    for mode in ("clean", "ai"):
+        base = Options(mode=mode).fingerprint()
+        normal = Options(mode=mode, stabilize="normal").fingerprint()
+        assert normal != base
+        assert Options(mode=mode, stabilize="fuerte").fingerprint() != normal
+        assert Options(mode=mode, stabilize=True).fingerprint() == normal
+    assert Options().fingerprint() == Options(stabilize=False).fingerprint()

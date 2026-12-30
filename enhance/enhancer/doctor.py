@@ -154,7 +154,7 @@ def check_vidstab() -> CheckResult:
         return _warn("vidstab", "vidstab", "ffmpeg no está disponible", PACMAN_FFMPEG)
     if found:
         return _ok("vidstab", "vidstab", "filtro disponible")
-    return _warn("vidstab", "vidstab", "Sin vidstab: --stabilize no funcionará",
+    return _warn("vidstab", "vidstab", "Sin vidstab: --estabilizar no funcionará",
                  "Instala un ffmpeg completo: " + PACMAN_FFMPEG)
 
 

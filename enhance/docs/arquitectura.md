@@ -11,7 +11,7 @@ servicios en la nube y sin GPU NVIDIA:
 
 | Modo | Herramienta | Qué hace | Costo |
 |---|---|---|---|
-| `clean` (por defecto) | filtros de ffmpeg | desentrelaza, quita ruido, da nitidez, estabiliza (opcional) | rápido, CPU |
+| `clean` (por defecto) | filtros de ffmpeg | desentrelaza, quita ruido, da nitidez | rápido, CPU |
 | `ai` | Real-ESRGAN (ncnn-vulkan) | escala ×2/×3/×4 reconstruyendo detalle | lento, GPU Intel por Vulkan |
 | `--fps N` (con cualquier modo) | RIFE (ncnn-vulkan) | interpola cuadros (30 → 60) | medio, GPU por Vulkan |
 
@@ -33,7 +33,7 @@ Opciones de la v1:
 |---|---|---|
 | `--mode` | `clean`, `ai` | `clean` |
 | `--preset` | `light`, `medium`, `strong` (intensidad del modo clean) | `medium` |
-| `--stabilize` | bandera | apagado |
+| `--estabilizar` | `suave`, `normal`, `fuerte`, `tripode`; sin valor = `normal` (cualquier modo; `--stabilize` es su alias). `tripode` recorta mucho si hay paneos | apagado |
 | `--scale` | `2`, `3`, `4` (modo ai) | `2` |
 | `--model` | `fast` (realesr-animevideov3), `quality` (realesrgan-x4plus) | `fast` |
 | `--fps` | entero, p. ej. `60` | sin cambio |
@@ -64,6 +64,7 @@ enhance/
 │   ├── benchmark.py        # subcomando `benchmark`: mide tile/hilos y guarda la mejor config
 │   ├── encode.py           # argumentos comunes de encode final y mux de audio
 │   ├── frames.py           # extraer/reensamblar cuadros por tramos (chunks)
+│   ├── stabilize.py        # estabilización (libvidstab): fuerzas, análisis único, alineación por tramo
 │   └── stages/
 │       ├── __init__.py     # build_chain(options) -> list[Stage]
 │       ├── base.py         # Protocol Stage + tipos compartidos
@@ -102,7 +103,7 @@ explícita en el design del change que lo posee.
 class Options:
     mode: Literal["clean", "ai"] = "clean"
     preset: Literal["light", "medium", "strong"] = "medium"
-    stabilize: bool = False
+    stabilize: str | None = None   # fuerza: suave, normal, fuerte, tripode (None: sin estabilizar)
     scale: Literal[2, 3, 4] = 2
     model: Literal["fast", "quality"] = "fast"
     fps: int | None = None
@@ -271,6 +272,15 @@ Firmas reales tras `modo-ia`:
 - `video_filter` se aplica al ensamblar (p. ej. la reducción lanczos del modelo `quality`).
 - `assemble` recorta a dimensiones pares (yuv420p10le). Índices de tramo desde 0.
   `CHUNK_SECONDS = 10`. `count_frames(dir)` sirve para medir avance.
+- Estabilización (`estabilizacion`): `prepare_stabilizer(src, info, ctx)` analiza el movimiento
+  UNA vez sobre el original (`stabilize.analyze` → `motion.trf` ASCII en el workdir de la etapa,
+  reutilizado al reanudar) y calcula el zoom global (`probe_zoom`). `process_by_chunks(...,
+  stabilizer=...)` y `extract(..., stabilizer=...)` decodifican cada tramo con margen
+  (`smoothing + 2` cuadros a cada lado), le pasan solo su porción del `.trf` renumerada, aplican
+  `vidstabtransform` con el zoom global y recortan el margen con `trim`, todo ANTES del filtro
+  `pre`. Solo la primera etapa de la cadena estabiliza (`StageContext.skip_stabilize` en las
+  demás); `clean` usa el mismo análisis y una sola pasada. El resultado (`MotionStats`) viaja en
+  `Progress.motion` hacia el registro y el resumen final.
 - El transform solo recibe `(in_dir, out_dir, chunk)`: si necesita el archivo original (p. ej. un
   cuadro extra del tramo siguiente), lo captura en un closure desde `run()`.
 

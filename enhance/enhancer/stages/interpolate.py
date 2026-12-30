@@ -132,13 +132,14 @@ def _next_chunk(src_chunks: list[frames.Chunk], chunk: frames.Chunk) -> frames.C
 
 
 def _add_lookahead(src: Path, nxt: frames.Chunk, wanted: int, in_dir: Path, first_number: int,
-                   ctx: StageContext, fps: float) -> int:
+                   ctx: StageContext, fps: float,
+                   stabilizer: frames.Stabilizer | None = None) -> int:
     """Copy the first `wanted` frames of the next chunk into `in_dir`; return how many."""
     pre = frames.share_graphs(ctx)[0]
     scratch = in_dir.parent / "lookahead"
     probe_chunk = frames.Chunk(nxt.index, nxt.start, wanted / fps)
     try:
-        frames.extract(src, probe_chunk, scratch, ctx, fps=fps, pre=pre)
+        frames.extract(src, probe_chunk, scratch, ctx, fps=fps, pre=pre, stabilizer=stabilizer)
         picked = sorted(scratch.glob("*.png"))[:wanted]
         for offset, png in enumerate(picked):
             shutil.copyfile(png, in_dir / (frames.FRAME_PATTERN % (first_number + offset)))
@@ -154,7 +155,8 @@ def _trim(out_dir: Path, keep: int) -> None:
 
 
 def make_transform(ctx: StageContext, src: Path, info: MediaInfo, target: int,
-                   rife: Rife, produced: list[int] | None = None) -> frames.Transform:
+                   rife: Rife, produced: list[int] | None = None,
+                   stabilizer: frames.Stabilizer | None = None) -> frames.Transform:
     fps = info.fps or 1.0
     chunks = frames.plan_chunks(info)
 
@@ -164,7 +166,7 @@ def make_transform(ctx: StageContext, src: Path, info: MediaInfo, target: int,
         available = frames.frame_span(nxt, fps)[1] if nxt else 0
         extra = lookahead_count(n_in, available, fps, target)
         if nxt and extra:
-            extra = _add_lookahead(src, nxt, extra, in_dir, n_in + 1, ctx, fps)
+            extra = _add_lookahead(src, nxt, extra, in_dir, n_in + 1, ctx, fps, stabilizer)
         _, count = target_counts(n_in, extra, fps, target)
         keep = output_count(chunk, target)
         _run_watched(rife, in_dir, out_dir, count, ctx, frames.Where(chunk, len(chunks)))
@@ -238,9 +240,11 @@ class InterpolateStage:
             ctx.report(Progress(STEP_INTERPOLATE, None, note=f"--fps limitado a {MAX_FPS}"))
         _check_installed()
         produced: list[int] = []
-        transform = make_transform(ctx, src, info, target, run_rife, produced)
+        stabilizer = frames.prepare_stabilizer(src, info, ctx)
+        transform = make_transform(ctx, src, info, target, run_rife, produced, stabilizer)
         started = time.monotonic()
-        frames.process_by_chunks(src, dst, info, ctx, transform, float(target))
+        frames.process_by_chunks(src, dst, info, ctx, transform, float(target),
+                                 stabilizer=stabilizer)
         calibration.record(STAGE_KEY, MODEL, 1, info.width * info.height / 1e6,
                            sum(produced), time.monotonic() - started)
 

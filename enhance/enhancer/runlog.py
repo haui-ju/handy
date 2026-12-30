@@ -13,7 +13,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import TextIO
 
-from enhancer import doctor, grading, tools
+from enhancer import doctor, grading, stabilize, tools
 from enhancer.options import Options
 from enhancer.probe import MediaInfo
 from enhancer.stages import interpolate, upscale
@@ -59,6 +59,7 @@ class Outcome:
     after: MediaFacts | None
     frames: int | None = None         # frames of the original
     duration: float | None = None     # video seconds
+    stabilization: stabilize.MotionStats | None = None
 
 
 @dataclass
@@ -141,6 +142,7 @@ class RunLog:
         self._started = clock()
         self._kinds: dict[str, float] = {}
         self._frames: dict[str, float] = {}
+        self._motion: stabilize.MotionStats | None = None
 
     # --- file handling -----------------------------------------------------
     def begin(self, header: Sequence[str], *, resumed: bool = False) -> None:
@@ -187,6 +189,9 @@ class RunLog:
 
     # --- Progress ----------------------------------------------------------
     def progress(self, event: Progress) -> None:
+        if event.motion is not None:
+            self._motion = event.motion
+            return
         if event.note:
             self._line(f"{self._stamp()} aviso: {event.note}")
             return
@@ -246,6 +251,9 @@ class RunLog:
         if outcome.estimated > 0:
             self._line(f"estimado: {outcome.estimated:.0f} s · real: {total:.0f} s "
                        f"(real/estimado {total / outcome.estimated:.2f})")
+        motion = outcome.stabilization or self._motion
+        if motion is not None:
+            self._line(f"estabilización: {stabilize.describe(motion)}")
         self._line(f"pico de disco de trabajo: {format_bytes(outcome.peak_disk)}")
         self._line(f"antes:   {facts_text(outcome.before)}")
         self._line(f"después: {facts_text(outcome.after)}")
@@ -316,9 +324,9 @@ def _git_commit() -> str:
 
 def options_lines(options: Options) -> list[str]:
     """Effective options: only those that apply to the mode, plus the filter and its hash."""
-    names = (["mode", "scale", "model"] if options.mode == "ai"
-             else ["mode", "preset", "stabilize"])
+    names = ["mode", "scale", "model"] if options.mode == "ai" else ["mode", "preset"]
     shown = {name: getattr(options, name) for name in names}
+    shown["estabilizar"] = options.stabilize or "no"
     if options.fps is not None:
         shown["fps"] = options.fps
     shown["crf"] = options.crf

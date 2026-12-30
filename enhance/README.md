@@ -20,7 +20,7 @@ Códigos de salida: `0` bien, `1` hubo archivos fallidos, `2` argumentos inváli
 | `--mode <m>` | `clean`, `ai` | `clean` | `clean`: filtros de ffmpeg en CPU (ruido, nitidez, desentrelazado). `ai`: Real-ESRGAN escala con IA en la GPU; también procesa fotos |
 | `--preset <p>` | `light`, `medium`, `strong` | `medium` | Intensidad de `clean`. `strong` es lento (en 4K, ~30x la duración) y puede verse "plástico" |
 | `--stabilize` | bandera | apagado | Estabiliza (solo `clean`, vidstab de 2 pasadas). Recorta un poco el encuadre. Será alias de `--estabilizar normal` |
-| `--estabilizar [<f>]` (en desarrollo) | `suave`, `normal`, `fuerte`, `tripode`; sin valor = `normal` | apagado | Estabiliza en todos los modos. `suave` deja pasar paneos, `fuerte` da cámara de estabilizador, `tripode` fija el encuadre (recorta mucho si hay paneos). Aún no está conectado a la CLI |
+| `--estabilizar [<f>]` | `suave`, `normal`, `fuerte`, `tripode`; sin valor = `normal` | apagado | Estabiliza en todos los modos. `suave` deja pasar paneos, `fuerte` da cámara de estabilizador, `tripode` fija el encuadre (recorta mucho si hay paneos). Ponlo después de `<entrada> <salida>` |
 | `--scale <n>` | `2`, `3`, `4` | `2` | Factor de escala (modo `ai`). Tope: 3840 px de lado largo (se reduce el factor y se avisa) |
 | `--model <m>` | `fast`, `quality` | `fast` | `fast` = `realesr-animevideov3`. `quality` = `realesrgan-x4plus` (~10x más lento; para fotos o clips cortos) |
 | `--fps <n>` | entero (máx. 120) | sin cambio | Interpola cuadros con RIFE, con cualquier modo. Se omite si ya tiene `n` fps o más |

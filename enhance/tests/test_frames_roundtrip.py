@@ -95,3 +95,26 @@ def test_events_number_chunks_spans_and_frames(tmp_path_factory):
     for e in chunked:
         assert e.done is not None and e.done <= e.total
     assert events[-1].step == "unir tramos y audio"
+
+
+def test_stabilized_chunks_keep_frames_and_report_motion(video_progressive, tmp_path):
+    import dataclasses
+
+    from tests.test_stabilize import HAS_VIDSTAB
+    if not HAS_VIDSTAB:
+        import pytest
+        pytest.skip("ffmpeg sin libvidstab")
+    info = dataclasses.replace(probe.probe(video_progressive))
+    reports: list = []
+    ctx = StageContext(Options(mode="ai", stabilize="normal"), tmp_path / "work",
+                       threading.Event(), reports.append)
+    stabilizer = frames.prepare_stabilizer(video_progressive, info, ctx)
+    assert stabilizer is not None and (tmp_path / "work" / "motion.trf").is_file()
+    assert any(r.motion is not None for r in reports)
+    dst = tmp_path / "out.mp4"
+    frames.process_by_chunks(video_progressive, dst, info, ctx, copy_transform, info.fps,
+                             stabilizer=stabilizer)
+    out = probe.probe(dst)
+    assert abs(out.frame_count - info.frame_count) <= 1 and (out.width, out.height) == (160, 120)
+    skipped = dataclasses.replace(ctx, skip_stabilize=True)
+    assert frames.prepare_stabilizer(video_progressive, info, skipped) is None

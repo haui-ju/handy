@@ -114,3 +114,16 @@ def test_precise_clock():
     from enhancer.ui import precise
 
     assert (precise(45.2), precise(128), precise(3912)) == ("45 s", "2m08s", "1h05m12s")
+
+
+def test_final_summary_shows_the_stabilization_line():
+    text = "fuerte · zoom 6,2 %, movimiento corregido medio 3,0 px (máx 12,4 px)"
+    summary = Summary(1, 0, 0, False, 10.0, None, files=(_report(stabilization=text),))
+    console = Console(force_terminal=False, width=140)
+    with console.capture() as capture:
+        PlainLog(console).close(summary)
+    assert "Estabilización" in capture.get() and "zoom 6,2 %" in capture.get()
+    plain = Summary(1, 0, 0, False, 10.0, None, files=(_report(),))
+    with console.capture() as capture:
+        PlainLog(console).close(plain)
+    assert "Estabilización" not in capture.get()

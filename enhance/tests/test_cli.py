@@ -95,10 +95,36 @@ def test_warning_text_mentions_ignored_flags(captured, inp, tmp_path, capsys):
 
 
 def test_clean_only_options_warn_in_ai_mode(captured, inp, tmp_path, capsys):
-    cli.main([str(inp), str(tmp_path / "o"), "--mode", "ai", "--stabilize", "--preset", "strong"])
+    cli.main([str(inp), str(tmp_path / "o"), "--mode", "ai", "--preset", "strong"])
     out = capsys.readouterr().out
-    assert "--preset, --stabilize" in out and "--mode clean" in out
+    assert "--preset solo aplica" in out and "--mode clean" in out
     assert captured[0].mode == "ai"
+
+
+@pytest.mark.parametrize("args, expected", [
+    ([], None), (["--stabilize"], "normal"), (["--estabilizar"], "normal"),
+    (["--estabilizar", "suave"], "suave"), (["--estabilizar=tripode"], "tripode"),
+])
+def test_stabilization_strength_reaches_options_in_every_mode(captured, inp, tmp_path, capsys,
+                                                              args, expected):
+    for mode in ("clean", "ai"):
+        captured.clear()
+        cli.main([str(inp), str(tmp_path / "o"), "--mode", mode, *args])
+        assert captured[0].stabilize == expected
+        assert "estabiliz" not in capsys.readouterr().out.lower()   # no ignored-option warning
+
+
+def test_unknown_strength_fails_before_processing(captured, inp, tmp_path, capsys):
+    assert cli.main([str(inp), str(tmp_path / "o"), "--estabilizar", "enorme"]) == 2
+    out = capsys.readouterr().out
+    assert "suave, normal, fuerte, tripode" in " ".join(out.split()) and not captured
+
+
+def test_help_warns_tripod_crops_with_pans(capsys):
+    with pytest.raises(SystemExit):
+        cli.main(["--help"])
+    text = " ".join(capsys.readouterr().out.split())
+    assert "--estabilizar" in text and "recorta mucho" in text and "paneos" in text
 
 
 def test_no_warning_without_ignored_options(captured, inp, tmp_path, capsys):
@@ -143,8 +169,8 @@ def test_help_is_in_spanish(capsys):
         cli.main(["--help"])
     assert exc.value.code == 0
     out = capsys.readouterr().out
-    for flag in ("--mode", "--preset", "--stabilize", "--scale", "--model", "--fps", "--crf",
-                 "--dry-run", "--log"):
+    for flag in ("--mode", "--preset", "--estabilizar", "--stabilize", "--scale", "--model",
+                 "--fps", "--crf", "--dry-run", "--log"):
         assert flag in out
     assert "opciones" in out and "options:" not in out
 

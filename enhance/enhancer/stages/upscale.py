@@ -166,9 +166,11 @@ class UpscaleStage:
                    spec: ModelSpec, scale: int) -> None:
         done: list[int] = []
         transform = _make_transform(ctx, spec, scale, len(frames.plan_chunks(info)), done)
+        stabilizer = frames.prepare_stabilizer(src, info, ctx)
         started = time.monotonic()
         frames.process_by_chunks(src, dst, info, ctx, transform, info.fps or 1.0,
-                                 video_filter=downscale_filter(info, spec, scale))
+                                 video_filter=downscale_filter(info, spec, scale),
+                                 stabilizer=stabilizer)
         calibration.record(STAGE_KEY, spec.name, scale, info.width * info.height / 1e6,
                            sum(done), time.monotonic() - started)
 

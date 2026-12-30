@@ -12,7 +12,7 @@ from pathlib import Path
 
 from rich.console import Console
 
-from enhancer import preview, tools
+from enhancer import preview, stabilize, tools
 from enhancer.grading import DEFAULT_LUT_DIRS, FILTERS_DIR, FilterSet, Grade, load_filters
 from enhancer.options import Options, OptionsError
 from enhancer.runner import run_batch
@@ -68,8 +68,14 @@ def build_parser(filters: FilterSet | None = None) -> argparse.ArgumentParser:
                         "o ai (Real-ESRGAN, escala con IA)")
     parser.add_argument("--preset", help="intensidad del modo clean: light, medium (por defecto) "
                         "o strong")
+    parser.add_argument("--estabilizar", nargs="?", const=stabilize.DEFAULT_STRENGTH,
+                        metavar="FUERZA",
+                        help="quita la tembladera del video en cualquier modo: suave, normal "
+                        "(por defecto si no pones valor), fuerte o tripode. tripode fija la "
+                        "cámara como en un trípode: recorta mucho si hay paneos. Ponlo "
+                        "después de <entrada> <salida>")
     parser.add_argument("--stabilize", action="store_true", default=None,
-                        help="estabiliza el video (modo clean)")
+                        help="alias de --estabilizar normal")
     parser.add_argument("--scale", type=_integer, help="factor de escala del modo ai: 2 (por "
                         "defecto), 3 o 4")
     parser.add_argument("--model", help="modelo del modo ai: fast (por defecto) o quality")
@@ -138,8 +144,19 @@ def _options_from(parsed: argparse.Namespace, console: Console) -> Options:
     _warn_ignored(parsed, console)
     given = {"preset": parsed.preset, "scale": parsed.scale, "model": parsed.model}
     extra = {key: value for key, value in given.items() if value is not None}
-    return Options(mode=parsed.mode, stabilize=bool(parsed.stabilize), fps=parsed.fps,
+    return Options(mode=parsed.mode, stabilize=_strength(parsed), fps=parsed.fps,
                    crf=parsed.crf, dry_run=parsed.dry_run, log=parsed.log, **extra)
+
+
+def _strength(parsed: argparse.Namespace) -> str | None:
+    """Strength name from --estabilizar / --stabilize (validated; unknown names fail early)."""
+    name = parsed.estabilizar or (stabilize.DEFAULT_STRENGTH if parsed.stabilize else None)
+    if name is not None:
+        try:
+            stabilize.resolve(name)
+        except stabilize.StabilizeError as exc:
+            raise OptionsError(str(exc)) from exc
+    return name
 
 
 def _with_filter(parsed: argparse.Namespace, options: Options, filters: FilterSet,
@@ -185,8 +202,7 @@ def _warn_ignored(parsed: argparse.Namespace, console: Console) -> None:
         ignored = [f for f, v in (("--scale", parsed.scale), ("--model", parsed.model)) if v]
         mode = "ai"
     else:
-        ignored = [f for f, v in (("--preset", parsed.preset), ("--stabilize", parsed.stabilize))
-                   if v]
+        ignored = [f for f, v in (("--preset", parsed.preset),) if v]
         mode = "clean"
     if ignored:
         console.print(f"[yellow]Aviso:[/yellow] {', '.join(ignored)} solo aplica con "

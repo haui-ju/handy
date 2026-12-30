@@ -53,6 +53,7 @@ class FileReport:
     steps: dict[str, float] = field(default_factory=dict)    # kind of step -> seconds
     estimated: float = 0.0
     reused: str = ""                              # "1–2" chunks kept from an earlier run
+    stabilization: str = ""                       # "normal · zoom 6,2 %, movimiento ..."
     result_path: Path | None = None
     log_path: Path | None = None
 
@@ -191,6 +192,8 @@ def file_lines(report: FileReport) -> list[tuple[str, str]]:
     whole = sum(report.steps.values()) or 1.0
     for kind, seconds in sorted(report.steps.items(), key=lambda item: -item[1]):
         rows.append(("", f"  {kind:<10} {precise(seconds):>8}  {seconds / whole * 100:3.0f} %"))
+    if report.stabilization:
+        rows.append(("Estabilización", report.stabilization))
     if report.reused:
         rows.append(("Tramos", f"{report.reused} reutilizados de una corrida anterior"))
     if report.result_path:

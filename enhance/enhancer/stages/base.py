@@ -13,6 +13,7 @@ from enhancer import tools
 from enhancer.grading import Share
 from enhancer.options import Options
 from enhancer.probe import MediaInfo
+from enhancer.stabilize import MotionStats
 
 _EXIT_CODE = re.compile(r"\(código (-?\d+)\)")
 
@@ -30,6 +31,7 @@ class Progress:
     unit: str = "cuadros"                           # "cuadros" or "s" (video seconds, clean)
     note: str | None = None                         # one-off notices ("factor reducido a x2")
     reused: tuple[int, ...] = ()                    # chunks (from 1) kept from an earlier run
+    motion: MotionStats | None = None               # stabilization result (carries no progress)
 
 
 Report = Callable[[Progress], None]
@@ -58,6 +60,7 @@ class StageContext:
     report: Report
     trace: Trace = field(default_factory=NullTrace)
     share: Share | None = None    # part of the filter this stage applies (None: no filter work)
+    skip_stabilize: bool = False  # an earlier stage already stabilized the original video
 
     def run(self, cmd: Sequence[str | Path], on_line: Callable[[str], None] | None = None,
             cwd: Path | None = None) -> None:

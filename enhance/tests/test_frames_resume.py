@@ -67,3 +67,32 @@ def test_reused_chunks_are_reported(video_progressive, tmp_path, monkeypatch):
 def test_chunk_ranges_are_compact():
     assert frames.chunk_ranges((1, 2, 3, 5)) == "1–3, 5"
     assert frames.chunk_ranges((4,)) == "4"
+
+
+def test_extract_with_stabilizer_aligns_decode_slice_and_trim(tmp_path):
+    """Command-level check with a fake runner: -ss from the lead-in, trf slice, trim, -frames."""
+    from enhancer import stabilize
+    from enhancer.frames import Chunk, Stabilizer, extract
+
+    strength = stabilize.resolve("fuerte")
+    trf = tmp_path / "motion.trf"
+    trf.write_text("VID.STAB 1\n" + "".join(
+        f"Frame {i} (List 1 [(LM 1 1 10 10 16 0.5 0.1)])\n" for i in range(1, 801)))
+    calls = []
+
+    class Ctx:
+        def run(self, cmd, on_line=None, cwd=None):
+            calls.append((list(map(str, cmd)), cwd))
+
+    work = tmp_path / "chunks" / "1"
+    extract(tmp_path / "v.mp4", Chunk(1, 10.0, 10.0), work / "in", Ctx(), fps=25.0,
+            stabilizer=Stabilizer(trf, strength, 6.5, 800))
+    cmd, cwd = calls[0]
+    lead = stabilize.margin(strength)
+    assert cwd == work.resolve()
+    assert cmd[cmd.index("-ss") + 1] == f"{(250 - lead - 0.25) / 25:.6f}"
+    vf = cmd[cmd.index("-vf") + 1]
+    assert vf.startswith("fps=25/1,vidstabtransform=input=c250.trf") and "zoom=6.500000" in vf
+    assert f"trim=start_frame={lead}" in vf
+    assert cmd[cmd.index("-frames:v") + 1] == "250"
+    assert (work / "c250.trf").is_file()

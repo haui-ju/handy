@@ -180,3 +180,22 @@ def test_step_timer_works_without_a_log():
     clock.now += 30
     kinds = timer.result(32.0)
     assert kinds == {"extraer": 2.0, "IA": 30.0}
+
+
+def test_motion_stats_in_summary_and_header_shows_strength(log):
+    from enhancer.stabilize import STEP_RESULT, MotionStats
+    result, clock = log
+    result.progress(Progress(STEP_RESULT, None, motion=MotionStats(300, 3.04, 12.4, 6.2)))
+    result.finish(outcome())
+    text = result.path.read_text()
+    assert "estabilización: zoom 6,2 %, movimiento corregido medio 3,0 px (máx 12,4 px)" in text
+    assert "analizar" not in text          # the result event is not a timed step
+    assert "estabilizar=fuerte" in "\n".join(runlog.options_lines(
+        Options(mode="ai", stabilize="fuerte")))
+    assert "estabilizar=no" in "\n".join(runlog.options_lines(Options()))
+
+
+def test_no_stabilization_line_without_stats(log):
+    result, _ = log
+    result.finish(outcome())
+    assert "estabilización:" not in result.path.read_text()

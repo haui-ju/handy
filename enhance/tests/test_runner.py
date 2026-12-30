@@ -349,3 +349,52 @@ def test_summary_carries_a_report_per_file_with_steps_and_paths(tree, tmp_path, 
 def test_summary_without_log_has_no_log_path(tree, tmp_path):
     summary, _ = go(tree, tmp_path, FakeStage())
     assert all(f.log_path is None for f in summary.files)
+
+
+class StabilizingStage(FakeStage):
+    """Records `skip_stabilize` and reports a motion result like a stabilizing stage does."""
+
+    def __init__(self, name):
+        super().__init__(name)
+        self.skipped_flags: list[bool] = []
+
+    def run(self, src, dst, info, ctx):
+        from enhancer.stabilize import STEP_RESULT, MotionStats
+        from enhancer.stages.base import Progress
+        self.skipped_flags.append(ctx.skip_stabilize)
+        if not ctx.skip_stabilize:
+            ctx.report(Progress(STEP_RESULT, None, motion=MotionStats(50, 2.0, 5.0, 4.0)))
+        super().run(src, dst, info, ctx)
+
+
+def test_only_the_first_stage_stabilizes_and_the_summary_shows_it(tree, tmp_path):
+    first, second = StabilizingStage("upscale"), StabilizingStage("interpolate")
+    screen = NullUI()
+    summary = run_batch(tree / "a.mp4", tmp_path / "out", Options(mode="ai", stabilize="fuerte"),
+                        chain=[first, second], screen=screen,
+                        console=Console(file=open(os.devnull, "w")))
+    assert first.skipped_flags == [False] and second.skipped_flags == [True]
+    text = summary.files[0].stabilization
+    assert text.startswith("fuerte") and "zoom 4,0 %" in text
+    assert "medio 2,0 px (máx 5,0 px)" in text
+    assert "estabiliz" not in " ".join(e[2] for e in screen.events if e[0] == "report")
+
+
+def test_stabilization_adds_analysis_weight_outside_clean(tree, tmp_path):
+    plain = runner._plan_one(_job(tree / "a.mp4", tmp_path), [StabilizingStage("upscale")],
+                             Options(mode="ai"))
+    stabilized = runner._plan_one(_job(tree / "a.mp4", tmp_path), [StabilizingStage("upscale")],
+                                  Options(mode="ai", stabilize="normal"))
+    assert stabilized.weight > plain.weight
+
+
+def _job(path, tmp_path):
+    from enhancer.discovery import Job
+    return Job(path, path.name, tmp_path / "x" / path.name, "video")
+
+
+def test_describe_names_the_strength_and_the_analysis_step(tree, tmp_path):
+    item = runner._plan_one(_job(tree / "a.mp4", tmp_path), [StabilizingStage("upscale")],
+                            Options(mode="ai", stabilize="suave"))
+    meta = runner.describe(item, Options(mode="ai", stabilize="suave"))
+    assert "estabilizar suave" in meta.mode and meta.steps[0] == "analizando movimiento"

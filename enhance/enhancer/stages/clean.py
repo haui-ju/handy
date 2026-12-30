@@ -5,7 +5,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from enhancer import encode, tools, vulkan
+from enhancer import encode, stabilize, tools, vulkan
 from enhancer.grading import build_share, ffmpeg_args
 from enhancer.options import Options
 from enhancer.probe import MediaInfo
@@ -13,11 +13,8 @@ from enhancer.stages.base import Progress, StageContext
 
 DEINTERLACE = "bwdif=mode=send_frame"
 SHARPEN_AFTER_STABILIZE = "unsharp=5:5:0.5:5:5:0.0"
-DETECT_FILTER = "vidstabdetect=shakiness=5"
-TRANSFORM_FILTER = "vidstabtransform=input={trf}:smoothing=15:zoom=0:optzoom=1"
-
-TRF_NAME = "transforms.trf"
-TRF_PART_NAME = "transforms.trf.part"
+TRF_NAME = stabilize.TRF_NAME
+StabilizeUnavailable = stabilize.StabilizeUnavailable
 
 ANALYZE_SHARE = 0.4          # fraction of the progress bar used by the analysis pass
 LABEL_ANALYZE = "analizando movimiento"
@@ -44,10 +41,6 @@ PRESETS: dict[str, Preset] = {
 }
 
 
-class StabilizeUnavailable(Exception):
-    """ffmpeg lacks libvidstab (Spanish message)."""
-
-
 def build_filters(info: MediaInfo, options: Options, *, trf: str | None = None) -> str:
     """Filter chain of the cleaning pass: [bwdif] [vidstabtransform] denoise sharpen [unsharp].
 
@@ -55,13 +48,14 @@ def build_filters(info: MediaInfo, options: Options, *, trf: str | None = None) 
     stabilization transform.
     """
     preset = PRESETS[options.preset]
-    stabilize = options.stabilize and trf is not None
+    stabilizing = bool(options.stabilize) and trf is not None
     parts = [
         DEINTERLACE if info.interlaced else None,
-        TRANSFORM_FILTER.format(trf=trf) if stabilize else None,
+        (stabilize.transform_filter(trf, stabilize.resolve(options.stabilize))
+         if stabilizing and trf is not None else None),
         preset.denoise,
         preset.sharpen,
-        SHARPEN_AFTER_STABILIZE if stabilize else None,
+        SHARPEN_AFTER_STABILIZE if stabilizing else None,
     ]
     return ",".join(p for p in parts if p)
 
@@ -86,44 +80,29 @@ class CleanStage:
         return cost * (STABILIZE_COST_FACTOR if options.stabilize else 1.0)
 
     def run(self, src: Path, dst: Path, info: MediaInfo, ctx: StageContext) -> None:
-        options = ctx.options
         trf = None
         try:
-            if options.stabilize:
-                _require_vidstab(ctx)
-                _analyze(src, info, ctx)
-                trf = TRF_NAME
+            if ctx.options.stabilize and not ctx.skip_stabilize:
+                trf = _analyze(src, info, ctx)
             _clean_pass(src, dst, info, ctx, trf)
         except BaseException:
             dst.unlink(missing_ok=True)
             raise
 
 
-def _require_vidstab(ctx: StageContext) -> None:
-    lines: list[str] = []
-    cmd = [tools.find("ffmpeg"), "-hide_banner", "-filters"]
-    ctx.run(cmd, on_line=lines.append)
-    if not any("vidstabdetect" in line for line in lines):
-        raise StabilizeUnavailable(
-            "Este ffmpeg no incluye libvidstab, necesaria para --stabilize. "
-            "Ejecuta `python3 enhance.py doctor` para ver cómo instalarla."
-        )
-
-
-def _analyze(src: Path, info: MediaInfo, ctx: StageContext) -> None:
-    """Pass 1: motion analysis into workdir/transforms.trf (skipped if already there)."""
-    if (ctx.workdir / TRF_NAME).is_file():
-        return
-    ctx.workdir.mkdir(parents=True, exist_ok=True)
-    part = ctx.workdir / TRF_PART_NAME
-    part.unlink(missing_ok=True)
-    cmd = [tools.find("ffmpeg"), "-hide_banner", "-nostdin", "-y", "-i", src.resolve(),
-           "-vf", f"{DETECT_FILTER}:result={TRF_PART_NAME}", "-an",
-           "-progress", "pipe:1", "-nostats", "-f", "null", "-"]
+def _analyze(src: Path, info: MediaInfo, ctx: StageContext) -> str:
+    """Pass 1: motion analysis into workdir (skipped if cached); returns the .trf name."""
+    strength = stabilize.resolve(ctx.options.stabilize)
+    stabilize.require(ctx.run)
+    if not stabilize.is_analyzed(ctx.workdir, strength):
+        ctx.report(Progress(LABEL_ANALYZE, 0.0, unit=SECONDS, done=0.0,
+                            total=info.duration or 0.0))
     on_line = _seconds_progress(ctx, info, LABEL_ANALYZE, 0.0, ANALYZE_SHARE)
-    ctx.report(Progress(LABEL_ANALYZE, 0.0, unit=SECONDS, done=0.0, total=info.duration or 0.0))
-    ctx.run(cmd, on_line=on_line, cwd=ctx.workdir)
-    part.rename(ctx.workdir / TRF_NAME)
+    trf = stabilize.analyze(src, ctx.workdir, strength, ctx.run, on_line=on_line)
+    zoom = stabilize.probe_zoom(src, trf, strength, ctx.run)
+    stats = stabilize.motion_stats(trf, strength, zoom)
+    ctx.report(Progress(stabilize.STEP_RESULT, None, motion=stats))
+    return trf.name
 
 
 def _clean_pass(src: Path, dst: Path, info: MediaInfo, ctx: StageContext,

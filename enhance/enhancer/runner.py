@@ -14,13 +14,13 @@ from pathlib import Path
 
 from rich.console import Console
 
-from enhancer import calibration, frames, runlog, tools, ui
+from enhancer import calibration, frames, runlog, stabilize, tools, ui
 from enhancer.discovery import OUTPUT_DIRNAME, Job, discover
 from enhancer.grading import Measured, Share, measure
 from enhancer.options import Options
 from enhancer.probe import MediaInfo, ProbeError, probe
 from enhancer.runlog import MediaFacts, Outcome, RunLog
-from enhancer.stages import assign_filter, build_chain, clean, interpolate, upscale
+from enhancer.stages import ABSORBERS, assign_filter, build_chain, clean, interpolate, upscale
 from enhancer.stages import filter as filter_stage
 from enhancer.stages.base import NullTrace, Progress, Report, Stage, StageContext, Trace
 from enhancer.state import Journal
@@ -88,9 +88,24 @@ def _plan_one(job: Job, chain: list[Stage], options: Options) -> PlanItem:
         return PlanItem(job, info, (), reasons[0][1] or "sin etapas aplicables")
     stages, roles = assign_filter(list(active), info)
     weight = sum(s.weight(info, options) for s in stages)
+    if _stabilizes_outside_clean(stages, info, options):
+        weight += stabilize.analysis_weight(info.duration, info.width, info.height)
     if roles and filter_stage.FilterStage.name not in roles:
         weight += filter_stage.absorbed_weight(info, options)
     return PlanItem(job, info, tuple(stages), None, weight=weight, roles=roles)
+
+
+def _stabilizing_stage(stages: Sequence[Stage], info: MediaInfo, options: Options) -> Stage | None:
+    """The stage that stabilizes the original video: the first one, if it can (videos only)."""
+    if not options.stabilize or info.kind != "video" or not stages:
+        return None
+    return stages[0] if stages[0].name in ABSORBERS else None
+
+
+def _stabilizes_outside_clean(stages: Sequence[Stage], info: MediaInfo,
+                              options: Options) -> bool:
+    stage = _stabilizing_stage(stages, info, options)
+    return stage is not None and stage.name != "clean"      # clean already counts it in its cost
 
 
 def describe(item: PlanItem, options: Options) -> FileMeta:
@@ -109,10 +124,11 @@ def describe(item: PlanItem, options: Options) -> FileMeta:
 
 def _mode_text(names: set[str], options: Options, absorbed: bool = False) -> str:
     parts = []
+    stab = f" + estabilizar {options.stabilize}" if options.stabilize else ""
     if "upscale" in names:
-        parts.append(f"ai · {upscale.MODELS[options.model].name} x{options.scale}")
+        parts.append(f"ai · {upscale.MODELS[options.model].name} x{options.scale}" + stab)
     if "clean" in names:
-        parts.append(f"clean · {options.preset}" + (" + estabilizar" if options.stabilize else ""))
+        parts.append(f"clean · {options.preset}" + stab)
     if "filter" in names or absorbed:
         parts.append(f"filtro · {options.filter_name}")
     if "interpolate" in names:
@@ -132,6 +148,8 @@ def _expected_steps(item: PlanItem, names: set[str], options: Options) -> tuple[
         steps += [clean.LABEL_ANALYZE] if options.stabilize else []
         steps.append(clean.LABEL_CLEAN)
         steps += applying
+    elif _stabilizing_stage(item.stages, item.info, options):
+        steps.append(frames.STEP_ANALYZE)
     chunked = [frames.STEP_EXTRACT]
     chunked += [upscale.STEP_SCALE] if "upscale" in names else []
     chunked += [interpolate.STEP_INTERPOLATE] if "interpolate" in names else []
@@ -239,6 +257,7 @@ class _Batch:
         self.reports: list[FileReport] = []
         self.timer = runlog.StepTimer()
         self.reused: tuple[int, ...] = ()
+        self.motion: stabilize.MotionStats | None = None
         self.resumed = False
         self.environment: list[str] | None = None      # computed once, only with --log
         self.peak_disk = 0
@@ -286,7 +305,7 @@ class _Batch:
             self._skip_report(item, "skipped", "ya estaba hecho")
             self._finish(item, "skipped", "ya estaba hecho", log=False)
             return True
-        self.timer, self.reused = runlog.StepTimer(), ()
+        self.timer, self.reused, self.motion = runlog.StepTimer(), (), None
         log = self._open_log(item)
         meta = describe(item, self.options)
         self.screen.start_file(rel, meta)
@@ -331,8 +350,14 @@ class _Batch:
             bitrate_after=after.bitrate if after else None,
             seconds=seconds, steps=self.timer.result(seconds), estimated=item.weight,
             reused=frames.chunk_ranges(self.reused) if self.reused else "",
+            stabilization=self._stabilization_text(status),
             result_path=dst if status == "done" else None,
             log_path=dst.with_suffix(".log") if self.options.log else None))
+
+    def _stabilization_text(self, status: str) -> str:
+        if status != "done" or self.motion is None or not self.options.stabilize:
+            return ""
+        return f"{self.options.stabilize} · {stabilize.describe(self.motion)}"
 
     def _skip_report(self, item: PlanItem, status: str, detail: str) -> None:
         before = f"{item.info.width}x{item.info.height}" if item.info else ""
@@ -366,7 +391,8 @@ class _Batch:
         after = _facts_of_result(item.job.dst) if status == "listo" else None
         log.finish(Outcome(status, detail, item.weight, self.peak_disk,
                            _facts(item.job.src, item.info), after,
-                           frames=item.info.frame_count, duration=item.info.duration))
+                           frames=item.info.frame_count, duration=item.info.duration,
+                           stabilization=self.motion))
 
     def _run_chain(self, item: PlanItem, log: RunLog | None = None) -> None:
         job, current, info = item.job, item.job.src, item.info
@@ -380,7 +406,8 @@ class _Batch:
             trace: Trace = log if log is not None else NullTrace()
             ctx = StageContext(self.options, self.journal.workdir(job.rel, stage.name),
                                self.cancel, self._reporter(item, log), trace,
-                               self._share(item, stage, measured))
+                               self._share(item, stage, measured),
+                               skip_stabilize=index > 0 or stage.name not in ABSORBERS)
             stage.run(current, target, info, ctx)
             current = target
             if index < last:
@@ -418,6 +445,11 @@ class _Batch:
 
     def _reporter(self, item: PlanItem, log: RunLog | None = None) -> Report:
         def report(event: Progress) -> None:
+            if event.motion is not None:        # result data: not a step, no progress
+                self.motion = event.motion
+                if log is not None:
+                    log.progress(event)
+                return
             self.timer.progress(event)
             if event.reused:
                 self.reused = event.reused

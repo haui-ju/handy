@@ -46,6 +46,17 @@ def test_stabilize_order():
     assert names == ["bwdif", "vidstabtransform", "nlmeans", "cas", "unsharp"]
 
 
+@pytest.mark.parametrize("strength, expected", [
+    ("suave", "smoothing=6"), ("normal", "smoothing=15"), ("fuerte", "smoothing=45"),
+    ("tripode", "tripod=1"),
+])
+def test_transform_follows_the_strength(strength, expected):
+    chain = build_filters(make_info(), Options(stabilize=strength), trf="t.trf")
+    transform = next(f for f in chain.split(",") if f.startswith("vidstabtransform"))
+    assert expected in transform and "interpol=bicubic" in transform
+    assert "input=t.trf" in transform
+
+
 def test_skip_reason():
     stage = CleanStage()
     assert stage.skip_reason(make_info(), Options()) is None
