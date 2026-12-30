@@ -30,6 +30,8 @@ def test_file_input_creates_folders_next_to_the_video(tmp_path, video_progressiv
     for name in FILTERS:
         assert sorted(p.name for p in (folder / name).iterdir()) == ["1.jpg", "2.jpg", "3.jpg"]
     assert not (tmp_path / "out").exists()
+    page = (folder / "index.html").read_text(encoding="utf-8")
+    assert page.count("<article") == 14 and 'src="invierno/2.jpg"' in page
 
 
 @needs_ffmpeg

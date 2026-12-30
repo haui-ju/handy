@@ -79,8 +79,9 @@ def build_parser(filters: FilterSet | None = None) -> argparse.ArgumentParser:
                         help="escribe junto a cada resultado un <nombre>.log con tiempos, "
                         "comandos y un resumen para analizar la velocidad")
     parser.add_argument("--filtro", nargs="?", const=ASK, metavar="NOMBRE",
-                        help="aplica un acabado profesional: luz, color y definición (ver la lista abajo). Sin nombre, genera "
-                        "vistas previas de todos y te deja elegir; normal = sin cambios")
+                        help="aplica un acabado profesional: luz, color y definición "
+                        "(ver la lista abajo). Sin nombre, genera vistas previas de todos "
+                        "y te deja elegir; normal = sin cambios")
     return parser
 
 

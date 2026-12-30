@@ -8,7 +8,7 @@ from pathlib import Path
 
 from rich.console import Console
 
-from enhancer import tools, vulkan
+from enhancer import preview_html, tools, vulkan
 from enhancer.discovery import Job, discover
 from enhancer.grading import (
     NORMAL,
@@ -93,6 +93,9 @@ def generate(input_path: Path, output_root: Path, filters: Mapping[str, Grade], 
                        *extra, *chain, "-pix_fmt", "yuvj420p", "-q:v", JPEG_QUALITY,
                        folder / f"{index}.jpg"]
                 tools.run(cmd, cancel=cancel)
+    images = [f"{index}.jpg" for index in range(1, len(frames) + 1)]
+    page = preview_html.write_index(target, filters, images)
+    console.print(f"Compáralos en el navegador: [link={page.as_uri()}]{page.as_uri()}[/link]")
     return target
 
 
