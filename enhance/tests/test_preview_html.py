@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import re
-from dataclasses import replace
 
 from enhancer.grading import DEFAULT_LUT_DIRS, FILTERS_DIR, load_filters
 from enhancer.preview_html import render, write_index
@@ -11,32 +10,29 @@ FILTERS = load_filters(FILTERS_DIR, DEFAULT_LUT_DIRS).filters
 IMAGES = ["1.jpg", "2.jpg", "3.jpg"]
 
 
-def test_one_numbered_card_per_filter_in_terminal_order():
+def test_one_cell_per_image_grouped_by_filter_with_numbers():
     page = render(FILTERS, IMAGES)
-    numbers = [int(n) for n in re.findall(r'<span class="num">(\d+)</span>', page)]
-    names = re.findall(r"<h2>([^<]+)</h2>", page)
-    assert numbers == list(range(1, len(FILTERS) + 1))
-    assert names == list(FILTERS)
+    cells = re.findall(
+        r'<a class="cell" href="([^"]+)" target="_blank" data-filter="([^"]+)" '
+        r'data-index="(\d+)" data-number="(\d+)">', page)
+    expected = [(f"{n}/{image}", n, str(i), str(num))
+                for num, n in enumerate(FILTERS, 1) for i, image in enumerate(IMAGES, 1)]
+    assert cells == expected
+    assert '<img src="normal/1.jpg" alt="normal · cuadro 1"' in page
 
 
-def test_thumbnails_link_to_their_figure_in_the_viewer():
+def test_three_checkboxes_only_first_checked():
     page = render(FILTERS, IMAGES)
-    figures = re.findall(r'<figure id="(v-[^"]+)">', page)
-    assert len(figures) == len(FILTERS) * len(IMAGES)
-    for name in FILTERS:
-        for index, image in enumerate(IMAGES, 1):
-            figure = f"v-{name}-{index}"
-            assert (f'<a href="#{figure}" data-filter="{name}" data-index="{index}">'
-                    f'<img src="{name}/{image}"') in page
-            assert figure in figures
+    boxes = re.findall(r'<input type="checkbox" name="frame" value="(\d)"( checked)?>', page)
+    assert boxes == [("1", " checked"), ("2", ""), ("3", "")]
+    assert all(f"Cuadro {i}" in page for i in (1, 2, 3))
 
 
-def test_viewer_is_fixed_css_only_with_empty_state():
+def test_viewer_hidden_with_close_button_and_escape():
     page = render(FILTERS, IMAGES)
-    assert "position: fixed" in page
-    assert ".viewer figure:target { display: flex; }" in page
-    assert ".viewer:has(:target) .empty { display: none; }" in page
-    assert 'class="empty"' in page
+    assert '<aside class="viewer" hidden>' in page
+    assert 'aria-label="Cerrar"' in page and "✕" in page
+    assert '"Escape"' in page
 
 
 def test_black_theme_without_external_resources():
@@ -45,30 +41,21 @@ def test_black_theme_without_external_resources():
     assert "--bg: #000;" in page and "#0a1730" not in page
 
 
-def test_single_inline_script_with_complete_ordered_data_attributes():
+def test_single_inline_script_without_external_src():
     page = render(FILTERS, IMAGES)
     assert len(re.findall(r"<script\b", page)) == 1 and "<script>" in page
-    pairs = re.findall(r'data-filter="([^"]+)" data-index="(\d+)"', page)
-    expected = [(n, str(i)) for n in FILTERS for i in range(1, len(IMAGES) + 1)]
-    assert pairs == expected
+    assert "event.preventDefault()" in page
 
 
-def test_keyboard_hint_in_viewer():
+def test_no_js_fallback_shows_every_frame_label():
     page = render(FILTERS, IMAGES)
-    assert "<kbd>←</kbd> <kbd>→</kbd> imagen · <kbd>↑</kbd> <kbd>↓</kbd> filtro" in page
-    assert "event.preventDefault()" in page and 'behavior: "smooth"' in page
-
-
-def test_single_column_below_1000px():
-    page = render(FILTERS, IMAGES)
-    assert re.search(r"@media \(max-width: 999px\)\s*\{[^@]*position: static", page)
+    assert ".js .cell i { display: none; }" in page
+    assert "<b>normal<i> · 3</i></b>" in page
 
 
 def test_user_text_is_escaped():
-    grade = replace(FILTERS["normal"], description='Rojo <b>fuerte</b> & "raro"')
-    page = render({"mio": grade}, IMAGES)
-    assert "Rojo &lt;b&gt;fuerte&lt;/b&gt; &amp; &quot;raro&quot;" in page
-    assert "<b>fuerte</b>" not in page
+    page = render({'a<b>"x"': FILTERS["normal"]}, IMAGES)
+    assert 'a&lt;b&gt;&quot;x&quot;' in page and 'a<b>' not in page
 
 
 def test_write_index(tmp_path):
