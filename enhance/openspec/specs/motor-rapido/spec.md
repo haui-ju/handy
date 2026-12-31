@@ -92,3 +92,40 @@ Un tramo que falla por error de tubería, de inferencia o por falta de avance MU
 #### Scenario: Falla dos veces
 - **WHEN** el segundo intento también falla
 - **THEN** el archivo falla con el mensaje del último intento
+
+### Requirement: Tramos adaptados a la duración
+El motor rápido SHALL elegir la duración de los tramos según la duración del video, de modo que haya al menos 4 tramos cuando el video dura 12 s o más, con tramos de entre 3 y 15 s. Los videos de menos de 12 s MUST dividirse en tramos de al menos 3 s.
+
+#### Scenario: Video corto
+- **WHEN** se procesa un video de 15,7 s con el motor rápido
+- **THEN** se divide en al menos 4 tramos y dos se procesan en paralelo
+
+#### Scenario: Video largo
+- **WHEN** se procesa un video de 10 min
+- **THEN** los tramos duran 15 s, como hasta ahora
+
+#### Scenario: Reanudación
+- **WHEN** se corta con Ctrl+C y se repite el mismo comando
+- **THEN** los tramos terminados se reutilizan
+
+### Requirement: Arranque rápido
+El sistema SHALL generar las vistas previas de los filtros en paralelo y adelantar el análisis de estabilización y la carga del modelo de IA mientras el usuario elige el filtro. El resultado final MUST ser idéntico al de hacerlo en secuencia.
+
+#### Scenario: Vistas previas
+- **WHEN** se generan las vistas previas de 24 filtros
+- **THEN** tardan claramente menos que en secuencia (objetivo: unos 8 s o menos en esta laptop)
+
+#### Scenario: Trabajo adelantado
+- **WHEN** el usuario tarda en elegir el filtro
+- **THEN** al elegir, la IA empieza sin esperar el análisis de movimiento
+
+### Requirement: Más cuadros por segundo en el motor rápido
+Con `--fps N` mayor que los fps del original, el motor rápido SHALL interpolar en cada tramo a la resolución original antes de la IA, sin pasar al camino clásico. La duración y el audio MUST conservarse, y `--dry-run` MUST mostrar el tiempo estimado incluyendo la interpolación.
+
+#### Scenario: 60 fps en un video corto
+- **WHEN** se procesa `end.mp4` (29,7 fps) con `--mode ai --fps 60`
+- **THEN** la salida tiene 60 fps, la misma duración y audio, y el tiempo total es mucho menor que el del camino clásico
+
+#### Scenario: Estimación
+- **WHEN** se pasa `--fps 60 --dry-run`
+- **THEN** el plan muestra el tiempo total con la interpolación incluida

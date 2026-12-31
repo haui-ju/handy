@@ -46,7 +46,7 @@ def frame_count(path: Path) -> int:
 @needs_ffmpeg
 def test_three_chunks_with_fake_rife(monkeypatch, long_video, tmp_path):
     monkeypatch.setattr(itp, "run_rife", fake_rife)
-    monkeypatch.setattr(itp, "_check_installed", lambda: None)
+    monkeypatch.setattr(itp, "check_installed", lambda: None)
     info = probe.probe(long_video)
     dst = tmp_path / "o.mp4"
     reports: list = []
@@ -84,7 +84,7 @@ def test_last_chunk_gets_no_lookahead(monkeypatch, video_progressive, tmp_path):
         fake_rife(in_dir, out_dir, count, ctx)
 
     monkeypatch.setattr(itp, "run_rife", spy)
-    monkeypatch.setattr(itp, "_check_installed", lambda: None)
+    monkeypatch.setattr(itp, "check_installed", lambda: None)
     info = probe.probe(video_progressive)           # 2 s: a single chunk
     itp.InterpolateStage().run(video_progressive, tmp_path / "o.mp4", info, ctx_for(tmp_path))
     assert seen == [50]
@@ -94,7 +94,7 @@ def test_last_chunk_gets_no_lookahead(monkeypatch, video_progressive, tmp_path):
 @needs_ffmpeg
 def test_cap_reports_notice(monkeypatch, video_progressive, tmp_path):
     monkeypatch.setattr(itp, "run_rife", fake_rife)
-    monkeypatch.setattr(itp, "_check_installed", lambda: None)
+    monkeypatch.setattr(itp, "check_installed", lambda: None)
     reports: list = []
     info = probe.probe(video_progressive)
     itp.InterpolateStage().run(video_progressive, tmp_path / "o.mp4", info,
@@ -109,14 +109,14 @@ def test_missing_binary_message(monkeypatch, tmp_path):
 
     monkeypatch.setattr(itp.tools, "find", missing)
     with pytest.raises(tools.ToolMissing, match="install.sh"):
-        itp._check_installed()
+        itp.check_installed()
 
 
 def test_missing_model_message(monkeypatch, tmp_path):
     monkeypatch.setattr(itp.tools, "find", lambda n: Path(n))
     monkeypatch.setattr(itp.tools, "models_dir", lambda n: tmp_path)
     with pytest.raises(tools.ToolMissing, match="rife-v4.6"):
-        itp._check_installed()
+        itp.check_installed()
 
 
 def test_rife_failure_gets_hint(monkeypatch, tmp_path):
@@ -133,7 +133,7 @@ def test_rife_failure_gets_hint(monkeypatch, tmp_path):
 @needs_ffmpeg
 def test_events_report_output_frames_per_chunk(monkeypatch, video_progressive, tmp_path):
     monkeypatch.setattr(itp, "run_rife", fake_rife)
-    monkeypatch.setattr(itp, "_check_installed", lambda: None)
+    monkeypatch.setattr(itp, "check_installed", lambda: None)
     events: list = []
     info = probe.probe(video_progressive)
     itp.InterpolateStage().run(video_progressive, tmp_path / "o.mp4", info,

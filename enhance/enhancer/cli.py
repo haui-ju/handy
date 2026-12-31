@@ -12,7 +12,8 @@ from pathlib import Path
 
 from rich.console import Console
 
-from enhancer import encode, preview, stabilize, tools
+from enhancer import encode, prefetch, preview, stabilize, tools
+from enhancer.debug import Debug, NullDebug
 from enhancer.grading import DEFAULT_LUT_DIRS, FILTERS_DIR, FilterSet, Grade, load_filters
 from enhancer.options import Options, OptionsError
 from enhancer.runner import run_batch
@@ -76,6 +77,9 @@ def build_parser(filters: FilterSet | None = None) -> argparse.ArgumentParser:
                         "después de <entrada> <salida>")
     parser.add_argument("--stabilize", action="store_true", default=None,
                         help="alias de --estabilizar normal")
+    parser.add_argument("--estabilizar-zoom-max", type=_integer, metavar="0-30",
+                        help="zoom máximo de la estabilización en %% (por defecto 8): si la "
+                        "intensidad pedida necesita más, se usa una más suave; 30 = sin límite")
     parser.add_argument("--scale", type=_integer, help="factor de escala del modo ai: 2 (por "
                         "defecto), 3 o 4")
     parser.add_argument("--model", help="modelo del modo ai: rapido (por defecto: IA en "
@@ -87,7 +91,9 @@ def build_parser(filters: FilterSet | None = None) -> argparse.ArgumentParser:
     parser.add_argument("--ia-entrada", type=_integer, metavar="50-100",
                         help="modelo rapido: porcentaje de la resolución de entrada que ve la IA "
                         "(por defecto 50; más = más detalle y más lento)")
-    parser.add_argument("--fps", type=_integer, help="interpola cuadros hasta N fps, p. ej. 60")
+    parser.add_argument("--fps", type=_integer, help="opcional y costoso: "
+                        "interpola cuadros hasta N fps, p. ej. 60 (movimiento más fluido; suma "
+                        "varios minutos, míralo con --dry-run)")
     parser.add_argument("--crf", type=_integer, default=18,
                         help="calidad del encode final, 0-51, menor es mejor (por defecto 18)")
     parser.add_argument("--codificador", default="auto", metavar="MODO",
@@ -99,6 +105,9 @@ def build_parser(filters: FilterSet | None = None) -> argparse.ArgumentParser:
     parser.add_argument("--log", action="store_true",
                         help="escribe junto a cada resultado un <nombre>.log con tiempos, "
                         "comandos y un resumen para analizar la velocidad")
+    parser.add_argument("--debug", action="store_true",
+                        help="escribe junto a cada resultado un <nombre>.debug.log con el "
+                        "diagnóstico por componente y sugerencias (activa --log)")
     parser.add_argument("--filtro", nargs="?", const=ASK, metavar="NOMBRE",
                         help="aplica un acabado profesional: luz, color y definición "
                         "(ver la lista abajo). Sin nombre, genera vistas previas de todos "
@@ -156,11 +165,12 @@ def _integer(text: str) -> int:
 def _options_from(parsed: argparse.Namespace, console: Console) -> Options:
     _warn_ignored(parsed, console)
     given = {"preset": parsed.preset, "scale": parsed.scale, "model": parsed.model,
-             "ia_mix": parsed.ia_mezcla, "ia_input": parsed.ia_entrada}
+             "ia_mix": parsed.ia_mezcla, "ia_input": parsed.ia_entrada,
+             "stabilize_zoom_max": parsed.estabilizar_zoom_max}
     extra = {key: value for key, value in given.items() if value is not None}
     return Options(mode=parsed.mode, stabilize=_strength(parsed), fps=parsed.fps,
                    crf=parsed.crf, encoder=parsed.codificador, dry_run=parsed.dry_run,
-                   log=parsed.log, **extra)
+                   log=parsed.log, debug=parsed.debug, **extra)
 
 
 def _check_encoder(options: Options) -> None:
@@ -186,7 +196,7 @@ def _with_filter(parsed: argparse.Namespace, options: Options, filters: FilterSe
     if parsed.filtro is None:
         return options
     if parsed.filtro == ASK:
-        name = _ask_filter(parsed, filters, console)
+        name = _ask_filter(parsed, options, filters, console)
     else:
         name = parsed.filtro
     return dataclasses.replace(options, filter_name=name, filter_grade=_grade(name, filters))
@@ -201,7 +211,8 @@ def _grade(name: str, filters: FilterSet) -> Grade:
                       f"{', '.join(filters.filters)}.")
 
 
-def _ask_filter(parsed: argparse.Namespace, filters: FilterSet, console: Console) -> str:
+def _ask_filter(parsed: argparse.Namespace, options: Options, filters: FilterSet,
+                console: Console) -> str:
     if not sys.stdin.isatty():
         raise FilterError("--filtro sin nombre necesita una terminal interactiva; "
                           "indica el filtro con --filtro <nombre>.")
@@ -209,10 +220,21 @@ def _ask_filter(parsed: argparse.Namespace, filters: FilterSet, console: Console
         console.print(f"[yellow]Aviso:[/yellow] filtro con error, no disponible: {message}")
     cancel = threading.Event()
     started = time.monotonic()
+    recommended: dict[str, str] = {}
+    parsed.debug_seed = Debug() if parsed.debug else None
     folder = preview.generate(parsed.input, parsed.output, filters.filters, console=console,
-                              cancel=cancel)
+                              cancel=cancel, recommended=recommended,
+                              debug=parsed.debug_seed or NullDebug())
     generated = time.monotonic()
-    name = preview.choose(filters.filters, folder, console)
+    parsed.prefetch = prefetch.start(parsed.input, parsed.output, options)
+    try:
+        name = preview.choose(filters.filters, folder, console, recommended=recommended)
+    except BaseException:
+        if parsed.prefetch is not None:
+            parsed.prefetch.close()
+        raise
+    if parsed.prefetch is not None:
+        parsed.prefetch.chosen()
     parsed.preview_seconds = generated - started          # counted in the total time
     parsed.choose_seconds = time.monotonic() - generated  # shown apart in the summary
     return name
@@ -243,13 +265,19 @@ def _check_paths(input_path: Path, output_path: Path) -> None:
 
 
 def _run(parsed: argparse.Namespace, options: Options, console: Console) -> int:
+    ahead = getattr(parsed, "prefetch", None)
     try:
         summary = run_batch(parsed.input, parsed.output, options, console=console,
                             preview_seconds=getattr(parsed, "preview_seconds", 0.0),
-                            choose_seconds=getattr(parsed, "choose_seconds", 0.0))
+                            choose_seconds=getattr(parsed, "choose_seconds", 0.0),
+                            debug_seed=getattr(parsed, "debug_seed", None),
+                            prefetch=ahead)
     except (tools.ToolMissing, NotImplementedError) as exc:
         console.print(f"[red]Error:[/red] {exc}")
         return EXIT_MISSING
+    finally:
+        if ahead is not None:
+            ahead.close()
     if summary.cancelled:
         return EXIT_CANCELLED
     return EXIT_FAILURES if summary.failed else EXIT_OK

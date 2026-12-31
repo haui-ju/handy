@@ -161,6 +161,41 @@ class UpscaleStage:
         return ".mp4" if info.kind == "video" else ".png"
 
     def weight(self, info: MediaInfo, options: Options) -> float:
+        interpolating = self._stream_fps(info, options)
+        if interpolating:       # the AI also processes the new frames
+            frame_count = round((info.duration or 0.0) * interpolating) or 1
+            return (self._ai_weight(replace(info, frame_count=frame_count), options)
+                    + self.interpolation_weight(info, options))
+        return self._ai_weight(info, options)
+
+    @staticmethod
+    def _stream_fps(info: MediaInfo, options: Options) -> int | None:
+        """`--fps` rate the streaming engine will interpolate to (None: it will not)."""
+        if options.fps is None or info.kind != "video":
+            return None
+        from enhancer import interpolation
+        if engine_for(info, options)[0] != "rapido":
+            return None
+        return interpolation.target_fps(info, options)
+
+    def interpolation_weight(self, info: MediaInfo, options: Options) -> float:
+        """Seconds `--fps` spends interpolating at source size (0 when it does not)."""
+        target = self._stream_fps(info, options)
+        if not target:
+            return 0.0
+        from enhancer import interpolation
+        megapixels = info.width * info.height / 1e6
+        cost = self._interpolation_cost(megapixels)
+        return ((info.duration or 0.0) * target * megapixels
+                * (cost or interpolation.COST_PER_MEGAPIXEL_FRAME))
+
+    @staticmethod
+    def _interpolation_cost(megapixels: float) -> float | None:
+        from enhancer import interpolation
+        return calibration.cost(interpolation.CALIBRATION_STAGE, interpolation.RIFE, 1,
+                                megapixels)
+
+    def _ai_weight(self, info: MediaInfo, options: Options) -> float:
         spec = MODELS[engine_for(info, options)[0]]
         scale = effective_scale(info, options.scale) or options.scale
         megapixels = _ai_megapixels(info, options, spec.name)
@@ -172,6 +207,9 @@ class UpscaleStage:
         return (info.frame_count or 1) * megapixels * spec.cost * pixels * surcharge
 
     def is_calibrated(self, info: MediaInfo, options: Options) -> bool:
+        if (self._stream_fps(info, options)
+                and self._interpolation_cost(info.width * info.height / 1e6) is None):
+            return False
         return self._measured(info, options) is not None
 
     @staticmethod
@@ -203,15 +241,25 @@ class UpscaleStage:
 
     def _run_rapido(self, src: Path, dst: Path, info: MediaInfo, ctx: StageContext) -> None:
         """Streaming engine: decode, AI and encode in segments without PNG frames."""
-        from enhancer import stream
+        from enhancer import interpolation, stream
         shown = displayed(info)
         geo = stream.geometry(shown.width, shown.height, output_size(info, 2),
                               ctx.options.ia_mix, ai_percent=ctx.options.ia_input)
+        target = interpolation.target_fps(info, ctx.options)
+        if target:
+            interpolation.check_installed()
+            if target != ctx.options.fps:
+                ctx.report(Progress(STEP_SCALE, None, note=f"--fps limitado a {target}"))
         stabilizer = frames.prepare_stabilizer(src, info, ctx)
+        if ctx.prefetch is not None:
+            ctx.prefetch.wait_model(ctx)
         engine = (stream.IdentityEngine(*geo.ai_in[::-1]) if geo.mix == 0
                   else stream.open_engine(src, info, ctx, geo))
         started = time.monotonic()
-        produced = stream.process(src, dst, info, ctx, engine, geo, stabilizer=stabilizer)
+        produced = stream.process(src, dst, info, ctx, engine, geo, stabilizer=stabilizer,
+                                  target=target)
+        if target:          # the wall time includes RIFE: it would spoil the AI's speed
+            return
         calibration.record(STAGE_KEY, MODELS["rapido"].name, 2,
                            _ai_megapixels(info, ctx.options, "rapido"), produced,
                            time.monotonic() - started)

@@ -21,16 +21,23 @@ Códigos de salida: `0` bien, `1` hubo archivos fallidos, `2` argumentos inváli
 | `--preset <p>` | `light`, `medium`, `strong` | `medium` | Intensidad de `clean`. `strong` es lento (en 4K, ~30x la duración) y puede verse "plástico" |
 | `--stabilize` | bandera | apagado | Estabiliza (solo `clean`, vidstab de 2 pasadas). Recorta un poco el encuadre. Será alias de `--estabilizar normal` |
 | `--estabilizar [<f>]` | `suave`, `normal`, `fuerte`, `tripode`; sin valor = `normal` | apagado | Estabiliza en todos los modos. `suave` deja pasar paneos, `fuerte` da cámara de estabilizador, `tripode` fija el encuadre (recorta mucho si hay paneos). Ponlo después de `<entrada> <salida>` |
+| `--estabilizar-zoom-max <n>` | 0–30 | `8` | Zoom máximo (%) de la estabilización: si la intensidad pedida recorta más, baja sola a una más suave (`tripode` → `fuerte` → `normal` → `suave`) y lo avisa. Si ni `suave` cumple, usa `suave`. `30` = sin límite |
 | `--scale <n>` | `2`, `3`, `4` | `2` | Factor de escala (modo `ai`). Tope: 3840 px de lado largo (se reduce el factor y se avisa) |
 | `--model <m>` | `rapido`, `fast`, `quality` | `rapido` | `rapido` = IA en streaming con OpenVINO (ver "Motor rápido"; solo x2 y video; si falta OpenVINO usa `fast` y avisa). `fast` = `realesr-animevideov3` por ncnn a resolución completa. `quality` = `realesrgan-x4plus` (~10x más lento; para fotos o clips cortos) |
 | `--ia-entrada <n>` | 50–100 | `60` | Solo `rapido`: porcentaje de la resolución de entrada que ve la IA. 50 = más veloz (~2 min en 56 s de video), 60 = por defecto, 75 = más detalle y ~2x más lento |
 | `--ia-mezcla <n>` | 0–100 | `50` | Solo `rapido`: cuánto pesa la IA frente al escalado normal. Menos = más natural, más = más detalle (y más aspecto de pintura) |
-| `--fps <n>` | entero (máx. 120) | sin cambio | Interpola cuadros con RIFE, con cualquier modo. Se omite si ya tiene `n` fps o más |
+| `--fps <n>` | entero (máx. 120) | sin cambio | Opcional y costoso: interpola cuadros con RIFE, con cualquier modo (`rapido` interpola cada tramo a la resolución original, antes de la IA; `--dry-run` dice cuánto suma). Se omite si ya tiene `n` fps o más |
 | `--filtro [<nombre>]` | un filtro de `filtros/` | sin filtro | Look de color. Sin valor: crea vistas previas y te deja elegir. `normal` = sin cambios |
 | `--crf <n>` | 0–51 | `18` | Calidad del encode final (menor es mejor y pesa más) |
 | `--codificador <m>` | `auto`, `hw`, `cpu` | `auto` | Encode final: `hw` = GPU Intel (`hevc_vaapi`, ~20x más rápido), `cpu` = `libx265`; `auto` usa hardware si funciona y si no CPU |
 | `--log` | bandera | apagado | Escribe `<nombre>.log` junto a cada resultado: tiempos, comandos y resumen |
+| `--debug` | bandera | apagado | Escribe `<nombre>.debug.log` con el diagnóstico por componente y sugerencias (activa `--log`) |
 | `--dry-run` | bandera | apagado | Muestra el plan y la estimación sin procesar nada |
+
+Si algo va lento, repite con `--debug`: junto al resultado queda `<nombre>.debug.log` con una sección
+por componente (entorno, tramos, ia, filtro, ...) y, al final, `[sugerencias]` con qué cambiar según
+los números (cuello de botella, zoom de estabilización, codificador, estimación). No cambia el
+resultado ni rehace archivos ya terminados.
 
 Las opciones que no aplican al modo elegido se ignoran con un aviso.
 
@@ -75,7 +82,7 @@ uv run enhance.py ~/Videos salida --mode ai                           # carpeta 
 uv run enhance.py video.mp4 salida --mode ai --filtro pelicula-fria   # filtro directo, sin preguntar
 ```
 
-Con `--filtro` sin valor se necesita una terminal interactiva: escribe el número o el nombre; Enter elige `normal`. Las vistas previas (3 cuadros por filtro, al 25, 50 y 75 %) quedan en `filtros/<nombre>/` junto al video (o en `<salida>/filtros/` si la entrada es carpeta); abre `filtros/index.html` para compararlas en mosaico.
+Con `--filtro` sin valor se necesita una terminal interactiva: escribe el número o el nombre; Enter elige `normal`. Las vistas previas (3 cuadros por filtro, al 25, 50 y 75 %) quedan en `filtros/<nombre>/` (se generan varias a la vez, a baja prioridad, y mientras eliges ya se va analizando el movimiento de la estabilización) junto al video (o en `<salida>/filtros/` si la entrada es carpeta); abre `filtros/index.html` para compararlas en mosaico. Se marcan con ★ 3 filtros recomendados, con el motivo, según la luz, el color, el contraste y el ruido de esos cuadros (es solo una sugerencia: Enter sigue siendo `normal`).
 
 ## Instalar y levantar
 
@@ -177,7 +184,7 @@ Modo `clean` (una sola pasada de ffmpeg, sin tramos ni GPU):
                           (+ filtro fundido en la misma cadena) → HEVC + audio → resultado
 ```
 
-Con `--fps` en `clean`, la limpieza va primero y RIFE después. Las fotos solo pasan por `ai` (salen como PNG sin pérdida, con la orientación EXIF aplicada) o por el filtro.
+Con `--fps` en `clean`, la limpieza va primero y RIFE después. Con el motor `rapido` es al revés: cada tramo se interpola a la resolución original y la IA procesa los cuadros ya interpolados. Las fotos solo pasan por `ai` (salen como PNG sin pérdida, con la orientación EXIF aplicada) o por el filtro.
 
 ### Por qué tramos de 10 s
 

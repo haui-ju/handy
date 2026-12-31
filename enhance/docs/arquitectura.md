@@ -35,7 +35,7 @@ Opciones de la v1:
 | `--preset` | `light`, `medium`, `strong` (intensidad del modo clean) | `medium` |
 | `--estabilizar` | `suave`, `normal`, `fuerte`, `tripode`; sin valor = `normal` (cualquier modo; `--stabilize` es su alias). `tripode` recorta mucho si hay paneos | apagado |
 | `--scale` | `2`, `3`, `4` (modo ai) | `2` |
-| `--model` | `rapido` (streaming OpenVINO, `enhancer/stream.py` y `ai_openvino.py`; un tramo que falla se reintenta una vez tras recompilar el modelo, y el vigilante de avance se adapta al ritmo medido, 30 a 120 s), `fast` (realesr-animevideov3 ncnn), `quality` (realesrgan-x4plus) | `rapido` |
+| `--model` | `rapido` (streaming OpenVINO, `enhancer/stream.py` y `ai_openvino.py`; tramos de 3 a 15 s según la duración (al menos 4 si dura 12 s o más, `segment_length`); un tramo que falla se reintenta una vez tras recompilar el modelo, y el vigilante de avance se adapta al ritmo medido, 30 a 120 s), `fast` (realesr-animevideov3 ncnn), `quality` (realesrgan-x4plus) | `rapido` |
 | `--ia-mezcla` | 0–100 (peso de la IA en `rapido`) | `50` |
 | `--ia-entrada` | 50–100 (% de la resolución de entrada que ve la IA en `rapido`; más = más detalle y más lento) | `60` |
 | `--fps` | entero, p. ej. `60` | sin cambio |
@@ -225,6 +225,11 @@ Orden de la cadena: `clean` si `mode == "clean"`, `upscale` si `mode == "ai"`, y
 `interpolate` si `fps` está definido. (Escalar antes de interpolar: RIFE es mucho más
 barato que Real-ESRGAN, así que conviene que Real-ESRGAN procese menos cuadros.)
 
+Excepción, motor `rapido` (streaming): no hay etapa `interpolate`. `stream.py` interpola cada
+tramo a la resolución original **antes** de la IA (`interpolation.py`): decodifica a PNG
+(con anticipación del tramo siguiente), RIFE, y la tubería lee esos cuadros a `N` fps. RIFE y
+la IA se turnan en la GPU. `ENHANCE_INTERPOLADOR=minterpolate` (interno) usa ffmpeg.
+
 Las etapas se importan de forma perezosa por nombre. Si un módulo aún no existe, se lanza
 `NotImplementedError` con un mensaje claro en español, para que `nucleo-cli` funcione y se
 pruebe antes que las etapas.
@@ -332,6 +337,33 @@ trabajo intermedio se descarta.
   que la etapa siguiente recibe el `MediaInfo` real.
 - **`Job`** es `Job(src, rel, dst, kind)`; los motivos de salto los calcula el runner tras el
   `probe`, preguntando a cada etapa con `skip_reason`.
+
+## Diagnóstico (`--debug`, change `modo-debug`)
+
+`enhancer/debug.py` escribe `<nombre>.debug.log` junto al resultado (`--debug` implica `--log` y no
+entra en la huella). Cada change agrega sus datos al colector que ya recibe, `StageContext.debug`
+(un `NullDebug` sin costo cuando la bandera está apagada):
+
+```python
+ctx.debug.event("arranque", "vistas", "24 en paralelo")   # un dato (se guardan todos)
+ctx.debug.samples("fps", "cuadro_ms", 12.5)               # distribución: mín/mediana/p95/máx
+with ctx.debug.timer("arranque", "vistas_s"):             # segundos del bloque, como muestra
+    ...
+if ctx.debug.enabled:                                      # protege lo que cueste calcular
+    ...
+```
+
+Componentes (secciones en este orden): `entorno`, `tramos`, `ia`, `filtro`, `estabilizacion`,
+`recomendacion`, `arranque`, `fps`, `codificador`; sin datos dicen "no se usó". El sufijo `_s`,
+`_ms` o `_pct` de la clave indica la unidad. Las reglas de `[sugerencias]` viven en
+`debug.suggestions` y leen solo lo registrado.
+
+### Trabajo adelantado (`prefetch.py`)
+
+Mientras el usuario elige el filtro, un hilo analiza el movimiento del primer video (en una
+carpeta temporal) y compila la red de IA ya construida. `StageContext.prefetch` lo entrega a la
+etapa: `deliver` espera, copia el `.trf` y el zoom a su carpeta de trabajo y el camino normal los
+encuentra en caché; `wait_model` evita compilar dos veces a la vez.
 
 ## Filtros (grading)
 

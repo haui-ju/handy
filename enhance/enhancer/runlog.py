@@ -343,6 +343,8 @@ def options_lines(options: Options) -> list[str]:
         names += ["ia_mix", "ia_input"]
     shown = {name: getattr(options, name) for name in names}
     shown["estabilizar"] = options.stabilize or "no"
+    if options.stabilize:
+        shown["zoom_max"] = options.stabilize_zoom_max
     if options.fps is not None:
         shown["fps"] = options.fps
     shown["crf"] = options.crf

@@ -1,6 +1,7 @@
 """Sequential batch runner: plans files, chains stages, writes outputs atomically."""
 from __future__ import annotations
 
+import dataclasses
 import os
 import signal
 import sys
@@ -14,15 +15,36 @@ from pathlib import Path
 
 from rich.console import Console
 
-from enhancer import calibration, encode, frames, runlog, stabilize, stream, tools, ui
+from enhancer import (
+    calibration,
+    doctor,
+    encode,
+    frames,
+    interpolation,
+    runlog,
+    stabilize,
+    stream,
+    tools,
+    ui,
+)
+from enhancer.debug import Debug, NullDebug
 from enhancer.discovery import OUTPUT_DIRNAME, Job, discover
 from enhancer.grading import Measured, Share, measure
 from enhancer.options import Options
+from enhancer.prefetch import Prefetch
 from enhancer.probe import MediaInfo, ProbeError, probe
 from enhancer.runlog import MediaFacts, Outcome, RunLog
 from enhancer.stages import ABSORBERS, assign_filter, build_chain, clean, interpolate, upscale
 from enhancer.stages import filter as filter_stage
-from enhancer.stages.base import NullTrace, Progress, Report, Stage, StageContext, Trace
+from enhancer.stages.base import (
+    FALLBACK_NOTE,
+    NullTrace,
+    Progress,
+    Report,
+    Stage,
+    StageContext,
+    Trace,
+)
 from enhancer.state import Journal
 from enhancer.ui import UI, FileMeta, FileReport, PlainLog, Summary
 
@@ -86,6 +108,8 @@ def _plan_one(job: Job, chain: list[Stage], options: Options) -> PlanItem:
     active = tuple(s for s, reason in reasons if reason is None)
     if not active:
         return PlanItem(job, info, (), reasons[0][1] or "sin etapas aplicables")
+    if _stream_fps(info, {s.name for s in active}, options):    # the engine interpolates
+        active = tuple(s for s in active if s.name != "interpolate")
     stages, roles = assign_filter(list(active), info)
     weight = sum(s.weight(info, options) for s in stages)
     if _stabilizes_outside_clean(stages, info, options):
@@ -128,6 +152,14 @@ def _rapido(info: MediaInfo | None, names: set[str], options: Options) -> bool:
             and upscale.engine_for(info, options)[0] == "rapido")
 
 
+def _stream_fps(info: MediaInfo | None, names: set[str], options: Options) -> int | None:
+    """`--fps` rate interpolated inside the streaming engine (None: no, or classic stage)."""
+    if not _rapido(info, names, options):
+        return None
+    assert info is not None
+    return interpolation.target_fps(info, options)
+
+
 def _device_text(info: MediaInfo | None, names: set[str], options: Options) -> str:
     if _rapido(info, names, options):
         return "GPU (OpenVINO)"
@@ -140,6 +172,9 @@ def _mode_text(names: set[str], options: Options, absorbed: bool = False,
     stab = f" + estabilizar {options.stabilize}" if options.stabilize else ""
     if _rapido(info, names, options):
         parts.append(f"ai · rapido x2 · mezcla {options.ia_mix} %" + stab)
+        target = _stream_fps(info, names, options)
+        if target:
+            parts.append(f"{target} fps · {interpolate.MODEL}")
     elif "upscale" in names:
         model = upscale.engine_for(info, options)[0] if info is not None else options.model
         parts.append(f"ai · {upscale.MODELS[model].name} x{options.scale}" + stab)
@@ -167,7 +202,7 @@ def _expected_steps(item: PlanItem, names: set[str], options: Options) -> tuple[
         steps += applying
     elif _stabilizing_stage(item.stages, item.info, options):
         steps.append(frames.STEP_ANALYZE)
-    if _rapido(item.info, names, options) and "interpolate" not in names:
+    if _rapido(item.info, names, options):
         return tuple(steps + [stream.STEP_STREAM, frames.STEP_CONCAT] + applying)
     chunked = [frames.STEP_EXTRACT]
     chunked += [upscale.STEP_SCALE] if "upscale" in names else []
@@ -210,6 +245,8 @@ def run_batch(
     argv: Sequence[str] | None = None,
     preview_seconds: float = 0.0,
     choose_seconds: float = 0.0,
+    debug_seed: Debug | None = None,
+    prefetch: Prefetch | None = None,
 ) -> Summary:
     """Process everything under `input_path`. Raises ToolMissing/NotImplementedError early."""
     console = console or Console()
@@ -233,7 +270,7 @@ def run_batch(
     with _sigint_cancels(cancel, screen):
         return _Batch(items, options, journal, screen, cancel, output_root,
                       list(sys.argv if argv is None else argv),
-                      (preview_seconds, choose_seconds)).run()
+                      (preview_seconds, choose_seconds), debug_seed, prefetch).run()
 
 
 def _print_calibration_note(console: Console, items: list[PlanItem], options: Options) -> None:
@@ -243,6 +280,26 @@ def _print_calibration_note(console: Console, items: list[PlanItem], options: Op
     note = calibration.plan_note(flags)
     if note:
         console.print(note, markup=False)
+    _print_fps_note(console, items, options)
+
+
+def _print_fps_note(console: Console, items: list[PlanItem], options: Options) -> None:
+    """Dry-run: how much of the estimate `--fps` adds on the streaming engine."""
+    if options.fps is None:
+        return
+    extra = 0.0
+    for item in items:
+        if not item.runs or item.info is None:
+            continue
+        for stage in item.stages:
+            if stage.name == "upscale" and _stream_fps(item.info, {"upscale"}, options):
+                extra += stage.weight(item.info, options) - stage.weight(
+                    item.info, dataclasses.replace(options, fps=None))
+    if extra > 0:
+        took = f"{extra:.0f} s" if extra < 90 else f"{extra / 60:.0f} min"
+        console.print(f"--fps {options.fps} es opcional y costoso: suma unos {took} "
+                      "al total estimado (interpolar y pasar más cuadros por la IA).",
+                      markup=False)
 
 
 @contextmanager
@@ -270,7 +327,9 @@ class _Batch:
     def __init__(self, items: list[PlanItem], options: Options, journal: Journal,
                  screen: UI, cancel: threading.Event, output_root: Path,
                  argv: list[str] | None = None,
-                 prep: tuple[float, float] = (0.0, 0.0)) -> None:
+                 prep: tuple[float, float] = (0.0, 0.0),
+                 debug_seed: Debug | None = None,
+                 prefetch: Prefetch | None = None) -> None:
         self.argv = argv or []
         self.prep = prep                      # (preview seconds, user choosing seconds)
         self.reports: list[FileReport] = []
@@ -279,6 +338,10 @@ class _Batch:
         self.motion: stabilize.MotionStats | None = None
         self.resumed = False
         self.environment: list[str] | None = None      # computed once, only with --log
+        self.debug_seed = debug_seed
+        self.prefetch = prefetch
+        self.debug: NullDebug = NullDebug()            # one collector per file with --debug
+        self.file_started = 0.0
         self.peak_disk = 0
         self._disk_key: tuple | None = None
         self.items, self.options, self.journal = items, options, journal
@@ -326,9 +389,10 @@ class _Batch:
             return True
         self.timer, self.reused, self.motion = runlog.StepTimer(), (), None
         log = self._open_log(item)
+        self._open_debug(item)
         meta = describe(item, self.options)
         self.screen.start_file(rel, meta)
-        started = time.monotonic()
+        started = self.file_started = time.monotonic()
         try:
             self._run_chain(item, log)
         except tools.Cancelled:
@@ -376,7 +440,8 @@ class _Batch:
     def _stabilization_text(self, status: str) -> str:
         if status != "done" or self.motion is None or not self.options.stabilize:
             return ""
-        return f"{self.options.stabilize} · {stabilize.describe(self.motion)}"
+        used = self.motion.used or self.options.stabilize
+        return f"{used} · {stabilize.describe(self.motion)}"
 
     def _skip_report(self, item: PlanItem, status: str, detail: str) -> None:
         before = f"{item.info.width}x{item.info.height}" if item.info else ""
@@ -393,8 +458,10 @@ class _Batch:
         if not self.options.log or item.info is None:
             return None
         if self.environment is None:
-            self.environment = runlog.environment_lines([s.name for s in item.stages],
-                                                        self.options)
+            names = [s.name for s in item.stages]
+            if _stream_fps(item.info, set(names), self.options):
+                names.append("interpolate")     # RIFE runs inside the engine
+            self.environment = runlog.environment_lines(names, self.options)
         log = RunLog(item.job.dst.with_suffix(".log"))
         facts = _facts(item.job.src, item.info)
         notes = (["avance anterior descartado: las opciones cambiaron"]
@@ -404,7 +471,47 @@ class _Batch:
                   resumed=self.resumed)
         return log
 
+    def _open_debug(self, item: PlanItem) -> None:
+        """Start the `--debug` collector with what is known before processing."""
+        self.debug = NullDebug()
+        if not self.options.debug or item.info is None:
+            return
+        debug = self.debug = Debug(self.debug_seed)
+        debug.event("entorno", "nucleos", os.cpu_count() or 1)
+        debug.event("entorno", "carga_inicial", os.getloadavg()[0])
+        for line in self.environment or []:
+            key, _, value = line.partition(": ")
+            debug.event("entorno", key, value)
+        if not any(line.startswith("gpu: ") for line in self.environment or []):
+            debug.event("entorno", "gpu", runlog._guard(doctor.gpu_names))
+        if self.options.has_filter:
+            debug.event("filtro", "nombre", self.options.filter_name)
+        if any(s.name == "interpolate" for s in item.stages):    # the engine logs its own
+            debug.event("fps", "interpolador", interpolate.MODEL)
+            debug.event("fps", "objetivo", self.options.fps)
+
+    def _close_debug(self, item: PlanItem, status: str) -> None:
+        debug = self.debug
+        if not isinstance(debug, Debug) or item.info is None:
+            return
+        seconds = time.monotonic() - self.file_started
+        debug.event("entorno", "carga_final", os.getloadavg()[0])
+        debug.event("entorno", "resultado", status)
+        # A resumed run does less work than estimated: not comparable.
+        if status == "listo" and not (self.resumed or self.reused):
+            debug.event("entorno", "estimado_s", item.weight)
+        debug.event("entorno", "real_s", seconds)
+        debug.event("codificador", "usado", encode.label(self.options))
+        if status == "listo" and item.info.frame_count and seconds > 0:
+            debug.event("codificador", "cuadros_del_original_por_s",
+                        item.info.frame_count / seconds)
+        try:
+            debug.write(item.job.dst.with_suffix(".debug.log"))
+        except OSError as exc:
+            self.screen.notice(f"No se pudo escribir el diagnóstico: {exc}")
+
     def _close_log(self, item: PlanItem, log: RunLog | None, status: str, detail: str) -> None:
+        self._close_debug(item, status)
         if log is None or item.info is None:
             return
         after = _facts_of_result(item.job.dst) if status == "listo" else None
@@ -426,7 +533,8 @@ class _Batch:
             ctx = StageContext(self.options, self.journal.workdir(job.rel, stage.name),
                                self.cancel, self._reporter(item, log), trace,
                                self._share(item, stage, measured),
-                               skip_stabilize=index > 0 or stage.name not in ABSORBERS)
+                               skip_stabilize=index > 0 or stage.name not in ABSORBERS,
+                               debug=self.debug, prefetch=self.prefetch)
             stage.run(current, target, info, ctx)
             current = target
             if index < last:
@@ -447,7 +555,7 @@ class _Batch:
         report(Progress(filter_stage.STEP_MEASURE, 0.0))
         trace: Trace = log if log is not None else NullTrace()
         ctx = StageContext(self.options, self.journal.workdir(item.job.rel, "chain"),
-                           self.cancel, report, trace)
+                           self.cancel, report, trace, debug=self.debug)
         measured = measure(item.job.src, item.info, ctx)
         report(Progress(filter_stage.STEP_MEASURE, 0.0))
         return measured
@@ -466,10 +574,22 @@ class _Batch:
         def report(event: Progress) -> None:
             if event.motion is not None:        # result data: not a step, no progress
                 self.motion = event.motion
+                self.debug.event("estabilizacion", "pedida", self.options.stabilize)
+                self.debug.event("estabilizacion", "usada",
+                                 event.motion.used or self.options.stabilize)
+                self.debug.event("estabilizacion", "tope_zoom_pct", event.motion.zoom_max)
+                for name, zoom in event.motion.tried:
+                    self.debug.event("estabilizacion", "zoom_probado",
+                                     f"{name}: {zoom:.1f} %")
+                self.debug.event("estabilizacion", "zoom_pct", event.motion.zoom_percent)
+                self.debug.event("estabilizacion", "movimiento",
+                                 stabilize.describe(event.motion))
                 if log is not None:
                     log.progress(event)
                 return
             self.timer.progress(event)
+            if event.note == FALLBACK_NOTE:
+                self.debug.event("codificador", "vuelta_a_cpu", event.note)
             if event.reused:
                 self.reused = event.reused
             self.screen.report(item.job.rel, event)

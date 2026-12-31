@@ -14,6 +14,7 @@ from pathlib import Path
 VENDOR = Path(__file__).resolve().parent.parent / "vendor"
 KILL_GRACE_SECONDS = 5.0
 STDERR_TAIL_LINES = 20
+NICE_LEVEL = 10
 POLL_SECONDS = 0.2
 
 
@@ -59,13 +60,17 @@ def run(
     cancel: threading.Event,
     on_line: Callable[[str], None] | None = None,
     cwd: Path | None = None,
+    low_priority: bool = False,
 ) -> None:
     """Run a command without a shell in its own process group.
 
     Raises Cancelled if `cancel` is set (SIGTERM, then SIGKILL after 5 s) and
-    ToolFailed on a non-zero exit code.
+    ToolFailed on a non-zero exit code. `low_priority` runs it under `nice`.
     """
     args = [str(c) for c in cmd]
+    nice = shutil.which("nice") if low_priority else None
+    if nice:
+        args = [nice, "-n", str(NICE_LEVEL), *args]
     tail: deque[str] = deque(maxlen=STDERR_TAIL_LINES)
     proc = subprocess.Popen(
         args, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,

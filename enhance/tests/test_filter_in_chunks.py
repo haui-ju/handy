@@ -107,7 +107,7 @@ def test_plan_absorbs_the_filter_for_videos_and_keeps_it_for_photos(
     from enhancer.runner import _plan_one, describe
     from enhancer.stages import build_chain
 
-    options = Options(mode="ai", fps=60, filter_name="x", filter_grade=GRADE)
+    options = Options(mode="ai", model="fast", fps=60, filter_name="x", filter_grade=GRADE)
     chain = build_chain(options)
     job = Job(src=video_progressive, rel="v.mp4", dst=tmp_path / "v.mp4", kind="video")
     item = _plan_one(job, chain, options)

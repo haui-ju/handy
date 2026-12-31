@@ -74,6 +74,14 @@ body.open .app { grid-template-columns: minmax(0, 1fr) 46%; }
   font: 600 12px/18px var(--mono);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
+.cell.rec::after {
+  content: "\\2605 recomendado"; position: absolute; right: 6px; bottom: 6px;
+  padding: 1px 7px; border-radius: 5px; background: #ffd54a; color: #000;
+  font: 700 11px/18px var(--mono);
+}
+.recs { padding: 8px 16px; border-bottom: 1px solid var(--line); font-size: 13px; }
+.recs strong { color: #ffd54a; margin-right: 8px; }
+.recs span { margin-right: 16px; white-space: nowrap; }
 .cell.active { outline: 2px solid #fff; outline-offset: -2px; z-index: 1; }
 .viewer {
   position: sticky; top: var(--head); height: calc(100vh - var(--head));
@@ -174,9 +182,11 @@ refresh();
 """
 
 
-def render(filters: Mapping[str, Grade], image_names: Sequence[str]) -> str:
+def render(filters: Mapping[str, Grade], image_names: Sequence[str],
+           recommended: Mapping[str, str] | None = None) -> str:
     """Full HTML document: sticky header, mosaic of cells and a hidden viewer."""
-    cells = "\n".join(_cell(number, name, index, image)
+    recommended = recommended or {}
+    cells = "\n".join(_cell(number, name, index, image, recommended.get(name))
                       for number, name in enumerate(filters, 1)
                       for index, image in enumerate(image_names, 1))
     boxes = "\n".join(
@@ -200,7 +210,7 @@ def render(filters: Mapping[str, Grade], image_names: Sequence[str]) -> str:
 {boxes}
   </div>
 </div>
-<div class="app">
+{_note(filters, recommended)}<div class="app">
 <main class="mosaic">
 {cells}
 </main>
@@ -218,17 +228,30 @@ sin la mejora con IA. Escribe el número o nombre del filtro en la terminal.</fo
 """
 
 
-def _cell(number: int, name: str, index: int, image: str) -> str:
+def _note(filters: Mapping[str, Grade], recommended: Mapping[str, str]) -> str:
+    """The "Recomendados" line under the header, in recommendation order."""
+    if not recommended:
+        return ""
+    names = list(filters)
+    items = "".join(f"<span><b>{names.index(name) + 1} {escape(name)}</b> — {escape(reason)}</span>"
+                    for name, reason in recommended.items())
+    return f'<div class="recs"><strong>★ Recomendados</strong>{items}</div>\n'
+
+
+def _cell(number: int, name: str, index: int, image: str, reason: str | None = None) -> str:
     folder = escape(name, quote=True)
+    hint = f' title="{escape(reason, quote=True)}"' if reason else ""
+    css = "cell rec" if reason else "cell"
     return (
-        f'<a class="cell" href="{folder}/{escape(image, quote=True)}" target="_blank" '
-        f'data-filter="{folder}" data-index="{index}" data-number="{number}">'
+        f'<a class="{css}" href="{folder}/{escape(image, quote=True)}" target="_blank" '
+        f'data-filter="{folder}" data-index="{index}" data-number="{number}"{hint}>'
         f'<img src="{folder}/{escape(image, quote=True)}" alt="{folder} · cuadro {index}" '
         f'loading="lazy"><b>{number} {escape(name)}</b></a>')
 
 
-def write_index(folder: Path, filters: Mapping[str, Grade], image_names: Sequence[str]) -> Path:
+def write_index(folder: Path, filters: Mapping[str, Grade], image_names: Sequence[str],
+                recommended: Mapping[str, str] | None = None) -> Path:
     """Write `index.html` into the previews folder and return its path."""
     path = folder / INDEX_NAME
-    path.write_text(render(filters, image_names), encoding="utf-8")
+    path.write_text(render(filters, image_names, recommended), encoding="utf-8")
     return path

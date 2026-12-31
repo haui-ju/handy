@@ -8,13 +8,17 @@ import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 
-from enhancer import encode, tools
+from enhancer import encode, stabilize, tools
+from enhancer.debug import NullDebug
 from enhancer.grading import Share
 from enhancer.options import Options
 from enhancer.probe import MediaInfo
 from enhancer.stabilize import MotionStats
+
+if TYPE_CHECKING:
+    from enhancer.prefetch import Prefetch
 
 FALLBACK_NOTE = "El codificador por hardware falló: se repite con CPU (libx265)."
 _EXIT_CODE = re.compile(r"\(código (-?\d+)\)")
@@ -63,6 +67,8 @@ class StageContext:
     trace: Trace = field(default_factory=NullTrace)
     share: Share | None = None    # part of the filter this stage applies (None: no filter work)
     skip_stabilize: bool = False  # an earlier stage already stabilized the original video
+    debug: NullDebug = field(default_factory=NullDebug)   # collector with --debug
+    prefetch: Prefetch | None = None   # work done while the user chose the filter
 
     def run(self, cmd: Sequence[str | Path], on_line: Callable[[str], None] | None = None,
             cwd: Path | None = None) -> None:
@@ -96,6 +102,15 @@ class StageContext:
             self.report(Progress("codificación", None, note=FALLBACK_NOTE))
             cpu = dataclasses.replace(self.options, encoder="cpu")
             self.run(build(cpu), on_line=on_line, cwd=cwd)
+
+
+def report_stabilization(ctx: StageContext, selection: stabilize.Selection) -> None:
+    """Send the result of the stabilization analysis, plus the notice of the zoom cap."""
+    stats = selection.stats()
+    ctx.report(Progress(stabilize.STEP_RESULT, None, motion=stats))
+    warning = stabilize.cap_warning(stats)
+    if warning:
+        ctx.report(Progress(stabilize.STEP_RESULT, None, note=warning))
 
 
 def _failure_details(message: str) -> tuple[int, str]:

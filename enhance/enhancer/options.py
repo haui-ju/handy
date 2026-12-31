@@ -28,6 +28,7 @@ class Options:
     mode: Literal["clean", "ai"] = "clean"
     preset: Literal["light", "medium", "strong"] = "medium"
     stabilize: str | None = None      # strength name (suave, normal, fuerte, tripode) or off
+    stabilize_zoom_max: int = stab.DEFAULT_ZOOM_MAX   # percent; 30 = no cap
     scale: Literal[2, 3, 4] = 2
     model: Literal["rapido", "fast", "quality"] = "rapido"
     ia_input: int = 60                # rapido: % of the input resolution the AI sees, 50-100
@@ -37,10 +38,13 @@ class Options:
     encoder: Literal["auto", "hw", "cpu"] = "auto"
     dry_run: bool = False
     log: bool = False
+    debug: bool = False               # diagnostic file; implies log
     filter_name: str | None = None
     filter_grade: Grade | None = None
 
     def __post_init__(self) -> None:
+        if self.debug:
+            object.__setattr__(self, "log", True)
         if self.stabilize is True:          # legacy boolean: the old flag meant `normal`
             object.__setattr__(self, "stabilize", stab.DEFAULT_STRENGTH)
         elif self.stabilize is False:
@@ -50,6 +54,9 @@ class Options:
                 stab.resolve(self.stabilize)
             except stab.StabilizeError as exc:
                 raise OptionsError(str(exc)) from exc
+        low, high = stab.ZOOM_MAX_RANGE
+        if not low <= self.stabilize_zoom_max <= high:
+            raise OptionsError(f"--estabilizar-zoom-max debe estar entre {low} y {high}.")
         _check("--mode", self.mode, MODES)
         _check("--preset", self.preset, PRESETS)
         _check("--scale", self.scale, SCALES)
@@ -73,14 +80,17 @@ class Options:
         return grade is not None and self.filter_name != NORMAL and not is_identity(grade)
 
     def fingerprint(self) -> str:
-        """Stable hash of what affects the result (ignores dry_run, log and unused options).
+        """Stable hash of what affects the result (ignores dry_run, log, debug and unused options).
 
         The filter counts only when active, through its normalized content (comments excluded).
         """
         data = asdict(self)
         data["stabilize"] = self.stabilize or False       # keeps the hash of unstabilized runs
+        if not self.stabilize:
+            del data["stabilize_zoom_max"]
         data["encoder"] = _effective_encoder(self)        # auto -> hw invalidates cpu results
-        del data["dry_run"], data["log"], data["filter_name"], data["filter_grade"]
+        for name in ("dry_run", "log", "debug", "filter_name", "filter_grade"):
+            del data[name]
         if self.has_filter:
             assert self.filter_grade is not None
             data["filter"] = [self.filter_name, fingerprint(self.filter_grade)]

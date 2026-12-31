@@ -9,7 +9,7 @@ from enhancer import encode, stabilize, tools, vulkan
 from enhancer.grading import build_share, ffmpeg_args, lut, share_scope
 from enhancer.options import Options
 from enhancer.probe import MediaInfo
-from enhancer.stages.base import Progress, StageContext
+from enhancer.stages.base import Progress, StageContext, report_stabilization
 
 DEINTERLACE = "bwdif=mode=send_frame"
 SHARPEN_AFTER_STABILIZE = "unsharp=5:5:0.5:5:5:0.0"
@@ -41,17 +41,18 @@ PRESETS: dict[str, Preset] = {
 }
 
 
-def build_filters(info: MediaInfo, options: Options, *, trf: str | None = None) -> str:
+def build_filters(info: MediaInfo, options: Options, *, trf: str | None = None,
+                  strength: str | None = None) -> str:
     """Filter chain of the cleaning pass: [bwdif] [vidstabtransform] denoise sharpen [unsharp].
 
     `trf` is the motion analysis file; given together with options.stabilize it enables the
-    stabilization transform.
+    stabilization transform. `strength` overrides options.stabilize (zoom cap).
     """
     preset = PRESETS[options.preset]
     stabilizing = bool(options.stabilize) and trf is not None
     parts = [
         DEINTERLACE if info.interlaced else None,
-        (stabilize.transform_filter(trf, stabilize.resolve(options.stabilize))
+        (stabilize.transform_filter(trf, stabilize.resolve(strength or options.stabilize))
          if stabilizing and trf is not None else None),
         preset.denoise,
         preset.sharpen,
@@ -80,37 +81,39 @@ class CleanStage:
         return cost * (STABILIZE_COST_FACTOR if options.stabilize else 1.0)
 
     def run(self, src: Path, dst: Path, info: MediaInfo, ctx: StageContext) -> None:
-        trf = None
+        trf = strength = None
         try:
             if ctx.options.stabilize and not ctx.skip_stabilize:
-                trf = _analyze(src, info, ctx)
-            _clean_pass(src, dst, info, ctx, trf)
+                trf, strength = _analyze(src, info, ctx)
+            _clean_pass(src, dst, info, ctx, trf, strength)
         except BaseException:
             dst.unlink(missing_ok=True)
             raise
 
 
-def _analyze(src: Path, info: MediaInfo, ctx: StageContext) -> str:
-    """Pass 1: motion analysis into workdir (skipped if cached); returns the .trf name."""
+def _analyze(src: Path, info: MediaInfo, ctx: StageContext) -> tuple[str, str]:
+    """Pass 1: motion analysis into workdir (skipped if cached); returns the .trf name and
+    the strength the zoom cap allows."""
     strength = stabilize.resolve(ctx.options.stabilize)
     stabilize.require(ctx.run)
+    if ctx.prefetch is not None:
+        ctx.prefetch.deliver(src, ctx, fps=None, step=LABEL_ANALYZE)
     if not stabilize.is_analyzed(ctx.workdir, strength):
         ctx.report(Progress(LABEL_ANALYZE, 0.0, unit=SECONDS, done=0.0,
                             total=info.duration or 0.0))
     on_line = _seconds_progress(ctx, info, LABEL_ANALYZE, 0.0, ANALYZE_SHARE)
-    trf = stabilize.analyze(src, ctx.workdir, strength, ctx.run, on_line=on_line)
-    zoom = stabilize.probe_zoom(src, trf, strength, ctx.run)
-    stats = stabilize.motion_stats(trf, strength, zoom)
-    ctx.report(Progress(stabilize.STEP_RESULT, None, motion=stats))
-    return trf.name
+    chosen = stabilize.select(src, ctx.workdir, ctx.options.stabilize,
+                              ctx.options.stabilize_zoom_max, ctx.run, on_line=on_line)
+    report_stabilization(ctx, chosen)
+    return chosen.trf.name, chosen.used
 
 
 def _clean_pass(src: Path, dst: Path, info: MediaInfo, ctx: StageContext,
-                trf: str | None) -> None:
+                trf: str | None, strength: str | None) -> None:
     """Single-pass denoise/sharpen encode; with `trf` it also applies the stabilization."""
     start = ANALYZE_SHARE if trf else 0.0
     ctx.workdir.mkdir(parents=True, exist_ok=True)
-    chain, hardware = _full_chain(info, ctx, trf)
+    chain, hardware = _full_chain(info, ctx, trf, strength)
 
     def build(options: Options) -> list[str | Path]:
         opts = encode.effective(options, hardware)
@@ -125,10 +128,11 @@ def _clean_pass(src: Path, dst: Path, info: MediaInfo, ctx: StageContext,
     ctx.run_encode(build, on_line=on_line, cwd=ctx.workdir)
 
 
-def _full_chain(info: MediaInfo, ctx: StageContext, trf: str | None) -> tuple[str, list[str]]:
+def _full_chain(info: MediaInfo, ctx: StageContext, trf: str | None,
+                strength: str | None) -> tuple[str, list[str]]:
     """The cleaning filters followed by the part of the user's filter this stage absorbs
     (all of it when nothing comes after clean), and the hardware args that part needs."""
-    chain = build_filters(info, ctx.options, trf=trf)
+    chain = build_filters(info, ctx.options, trf=trf, strength=strength)
     if ctx.share is None:
         return chain, []
     share = ctx.share

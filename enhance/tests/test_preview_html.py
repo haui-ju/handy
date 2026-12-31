@@ -69,3 +69,16 @@ def test_write_index(tmp_path):
     path = write_index(tmp_path, FILTERS, IMAGES)
     assert path == tmp_path / "index.html"
     assert path.read_text(encoding="utf-8").startswith("<!DOCTYPE html>")
+
+
+def test_recommended_cells_and_note():
+    page = render(FILTERS, IMAGES, {"invierno": "tinte <cálido>", "natural": "buen color"})
+    assert page.count('class="cell rec"') == 6
+    assert 'title="tinte &lt;cálido&gt;"' in page and "<cálido>" not in page
+    note = page[page.index('<div class="recs">'):page.index('<div class="app">')]
+    assert "★ Recomendados" in note and note.index("invierno") < note.index("natural")
+
+
+def test_no_note_without_recommendations():
+    page = render(FILTERS, IMAGES)
+    assert '<div class="recs">' not in page and 'class="cell rec"' not in page

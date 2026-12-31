@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import numpy as np
@@ -50,6 +50,9 @@ STRENGTHS: dict[str, Strength] = {
     "tripode": Strength(smoothing=0, tripod=True),
 }
 ALIASES = {"stabilize": "normal"}
+LADDER = ("tripode", "fuerte", "normal", "suave")    # from the most zoom to the least
+DEFAULT_ZOOM_MAX = 8                                 # percent
+ZOOM_MAX_RANGE = (0, 30)                             # the upper end means "no cap"
 
 
 @dataclass(frozen=True)
@@ -60,6 +63,28 @@ class MotionStats:
     mean_px: float
     max_px: float
     zoom_percent: float
+    requested: str = ""                            # strength the user asked for
+    used: str = ""                                 # strength applied after the zoom cap
+    zoom_max: int = ZOOM_MAX_RANGE[1]
+    tried: tuple[tuple[str, float], ...] = ()      # (strength, zoom percent) probed, in order
+
+
+@dataclass(frozen=True)
+class Selection:
+    """Strength chosen for one video so the zoom stays under the cap."""
+
+    requested: str
+    used: str
+    strength: Strength
+    trf: Path
+    zoom: float                                    # percent
+    zoom_max: int
+    tried: tuple[tuple[str, float], ...]
+
+    def stats(self) -> MotionStats:
+        return replace(motion_stats(self.trf, self.strength, self.zoom),
+                       requested=self.requested, used=self.used, zoom_max=self.zoom_max,
+                       tried=self.tried)
 
 
 class StabilizeError(Exception):
@@ -95,8 +120,29 @@ STEP_RESULT = "estabilización"     # step name of the result event (carries sta
 
 def describe(stats: MotionStats) -> str:
     """One-line Spanish summary of the correction, for the log and the final summary."""
-    return (f"zoom {_number(stats.zoom_percent)} %, movimiento corregido medio "
+    text = (f"zoom {_number(stats.zoom_percent)} %, movimiento corregido medio "
             f"{_number(stats.mean_px)} px (máx {_number(stats.max_px)} px)")
+    if stats.used != stats.requested:
+        text += (f" · intensidad {stats.used} en lugar de {stats.requested} "
+                 f"(tope de zoom {stats.zoom_max} %)")
+    return text
+
+
+def cap_warning(stats: MotionStats) -> str | None:
+    """Spanish notice when the zoom cap changed the strength or could not be met."""
+    zoom = f"{_number(stats.zoom_percent)} %"
+    if _over(stats.zoom_percent, stats.zoom_max):
+        return (f"Estabilización: ni `suave` respeta el tope de {stats.zoom_max} %; se usa "
+                f"`{stats.used}` con {zoom} de zoom.")
+    if stats.used != stats.requested:
+        wanted = stats.tried[0][1]
+        return (f"Estabilización: `{stats.requested}` necesitaba {_number(wanted)} % de zoom "
+                f"(tope {stats.zoom_max} %); se usa `{stats.used}` con {zoom}.")
+    return None
+
+
+def _over(zoom: float, zoom_max: int) -> bool:
+    return zoom_max < ZOOM_MAX_RANGE[1] and zoom > zoom_max + 1e-6
 
 
 def _number(value: float) -> str:
@@ -196,6 +242,32 @@ def probe_zoom(src: Path, trf: Path, strength: Strength, run: Run) -> float:
         raise StabilizeError("No se pudo calcular el zoom de la estabilización.")
     cache.write_text(f"{zoom:.6f}\n")
     return zoom
+
+
+def ladder(requested: str, zoom_max: int) -> tuple[str, ...]:
+    """Strengths to try: the requested one, then each softer one (none when there is no cap)."""
+    resolve(requested)
+    name = ALIASES.get(requested, requested)
+    return (name,) if zoom_max >= ZOOM_MAX_RANGE[1] else LADDER[LADDER.index(name):]
+
+
+def select(src: Path, workdir: Path, requested: str, zoom_max: int, run: Run, *,
+           fps: str | None = None, on_line: Callable[[str], None] | None = None) -> Selection:
+    """Analyse and probe the zoom from `requested` downwards until it is under `zoom_max`.
+
+    `suave` is used when nothing fits. Strengths with the same analysis share the cached .trf,
+    so only the zoom is probed again (only `tripode` has an analysis of its own).
+    """
+    tried: list[tuple[str, float]] = []
+    names = ladder(requested, zoom_max)
+    for name in names:
+        strength = STRENGTHS[name]
+        trf = analyze(src, workdir, strength, run, fps=fps, on_line=on_line)
+        zoom = probe_zoom(src, trf, strength, run)
+        tried.append((name, zoom))
+        if not _over(zoom, zoom_max):
+            break
+    return Selection(names[0], name, strength, trf, zoom, zoom_max, tuple(tried))
 
 
 def _strength_key(strength: Strength) -> str:

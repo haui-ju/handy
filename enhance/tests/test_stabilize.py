@@ -227,3 +227,64 @@ def test_describe_and_analysis_weight() -> None:
     assert text == "zoom 6,2 %, movimiento corregido medio 3,0 px (máx 12,4 px)"
     assert st.analysis_weight(10.0, 1920, 1080) == pytest.approx(10 * st.ANALYSIS_COST)
     assert st.analysis_weight(None, 1920, 1080) == 0.0
+
+
+def _zoom_run(zooms: dict[str, float]):
+    """Fake ffmpeg: analysis writes a .trf, the zoom probe logs the zoom of that strength."""
+    calls: list[str] = []
+    keys = {"smoothing=6:": "suave", "smoothing=15:": "normal", "smoothing=45:": "fuerte",
+            "tripod=1": "tripode"}
+
+    def run(cmd, on_line=None, cwd=None) -> None:
+        chain = str(cmd[cmd.index("-vf") + 1])
+        if "vidstabdetect" in chain:
+            name = chain.split("result=")[1].split(":")[0]
+            _fake_trf(Path(cwd) / name, 5)
+            calls.append("detect")
+            return
+        name = next(n for key, n in keys.items() if key in chain)
+        calls.append(name)
+        on_line(f"[vidstabtransform @ 0x1] Final zoom: {zooms[name]}")
+
+    return run, calls
+
+
+ZOOMS = {"tripode": 40.0, "fuerte": 25.0, "normal": 19.3, "suave": 6.0}
+
+
+def test_zoom_cap_steps_down_reusing_the_analysis(tmp_path: Path) -> None:
+    run, calls = _zoom_run(ZOOMS)
+    chosen = st.select(tmp_path / "v.mp4", tmp_path / "w", "normal", 8, run)
+    assert chosen.used == "suave" and chosen.zoom == 6.0
+    assert chosen.tried == (("normal", 19.3), ("suave", 6.0))
+    assert calls == ["detect", "normal", "suave"]
+    note = st.cap_warning(chosen.stats())
+    assert "19,3 %" in note and "se usa `suave` con 6,0 %" in note
+    assert "intensidad suave en lugar de normal" in st.describe(chosen.stats())
+
+
+def test_zoom_cap_from_tripod_needs_one_more_analysis(tmp_path: Path) -> None:
+    run, calls = _zoom_run(ZOOMS)
+    chosen = st.select(tmp_path / "v.mp4", tmp_path / "w", "tripode", 8, run)
+    assert chosen.used == "suave" and chosen.trf.name == st.TRF_NAME
+    assert calls == ["detect", "tripode", "detect", "fuerte", "normal", "suave"]
+
+
+def test_zoom_cap_disabled_keeps_the_requested_strength(tmp_path: Path) -> None:
+    run, calls = _zoom_run({**ZOOMS, "normal": 45.0})
+    chosen = st.select(tmp_path / "v.mp4", tmp_path / "w", "normal", 30, run)
+    assert chosen.used == "normal" and calls == ["detect", "normal"]
+    assert st.cap_warning(chosen.stats()) is None
+
+
+def test_zoom_cap_falls_back_to_suave_and_warns(tmp_path: Path) -> None:
+    run, _ = _zoom_run(ZOOMS)
+    chosen = st.select(tmp_path / "v.mp4", tmp_path / "w", "normal", 3, run)
+    assert chosen.used == "suave"
+    assert "ni `suave` respeta el tope de 3 %" in st.cap_warning(chosen.stats())
+
+
+def test_zoom_within_cap_says_nothing(tmp_path: Path) -> None:
+    run, _ = _zoom_run(ZOOMS)
+    chosen = st.select(tmp_path / "v.mp4", tmp_path / "w", "suave", 8, run)
+    assert chosen.used == "suave" and st.cap_warning(chosen.stats()) is None

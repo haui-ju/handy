@@ -21,7 +21,7 @@ from enhancer import encode, stabilize, tools, vulkan
 from enhancer.grading import Graph, Share, build_share, ffmpeg_args, lut, share_scope
 from enhancer.options import Options
 from enhancer.probe import MediaInfo
-from enhancer.stages.base import Progress, StageContext
+from enhancer.stages.base import Progress, StageContext, report_stabilization
 
 CHUNK_SECONDS = 10.0
 FRAME_PATTERN = "frame_%06d.png"
@@ -132,19 +132,21 @@ def prepare_stabilizer(src: Path, info: MediaInfo, ctx: StageContext) -> Stabili
     stabilize.require(ctx.run)
     fps = info.fps or 1.0
     duration = info.duration or 0.0
+    if ctx.prefetch is not None:
+        ctx.prefetch.deliver(src, ctx, fps=rate(fps), step=STEP_ANALYZE)
     if not stabilize.is_analyzed(ctx.workdir, strength):
         ctx.report(Progress(STEP_ANALYZE, 0.0, unit="s", done=0.0, total=duration))
 
     def report(fraction: float) -> None:
         ctx.report(Progress(STEP_ANALYZE, 0.0, unit="s", done=fraction * duration, total=duration))
 
-    trf = stabilize.analyze(src, ctx.workdir, strength, ctx.run, fps=rate(fps),
-                            on_line=tools.ffmpeg_progress(duration, report))
-    zoom = stabilize.probe_zoom(src, trf, strength, ctx.run)
-    stats = stabilize.motion_stats(trf, strength, zoom)
-    ctx.report(Progress(stabilize.STEP_RESULT, None, motion=stats))
+    chosen = stabilize.select(src, ctx.workdir, ctx.options.stabilize,
+                              ctx.options.stabilize_zoom_max, ctx.run, fps=rate(fps),
+                              on_line=tools.ffmpeg_progress(duration, report))
+    report_stabilization(ctx, chosen)
     last = plan_chunks(info)[-1]
-    return Stabilizer(trf, strength, zoom, round((last.start + last.duration) * fps))
+    return Stabilizer(chosen.trf, chosen.strength, chosen.zoom,
+                      round((last.start + last.duration) * fps))
 
 
 def count_frames(directory: Path) -> int:

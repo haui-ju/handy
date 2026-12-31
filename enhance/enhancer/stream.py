@@ -1,12 +1,16 @@
 """Streaming engine of `--model rapido`: decode -> AI -> encode without frames on disk.
 
-Per segment (about 15 s) two ffmpeg processes and Python in the middle:
+Per segment (3 to 15 s, see `segment_length`) two ffmpeg processes and Python in the middle:
 
     P1 (CPU): decode, stabilize, filter  --rgb24, half size-->  [Python: AI engine]  --+
         |                                                                              v
         +--yuv420p10le, full size--> [Python: bounded queue] -------------------->  PF (GPU):
                                                          lanczos(source) blended with the AI
                                                          output, then hevc_vaapi -> part_N.mp4
+
+With `--fps` each segment is first decoded and interpolated to PNG frames at source resolution
+(`interpolation.py`), which P1 then reads at the target rate: the AI sees interpolated frames.
+RIFE and the AI pipe take turns on the GPU; the next segment decodes meanwhile.
 
 Finished parts are joined with `-c copy` and the original audio (`frames.concat`), so Ctrl+C
 keeps every completed segment and memory stays bounded.
@@ -20,25 +24,32 @@ from __future__ import annotations
 
 import dataclasses
 import fcntl
+import json
+import math
 import os
 import queue
+import shutil
 import threading
 import time
 from collections import deque
 from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
 
 import numpy as np
 
-from enhancer import encode, frames, stabilize, tools
+from enhancer import calibration, encode, frames, interpolation, stabilize, tools
 from enhancer.grading import Graph, Share, build_share, ffmpeg_args, lut, mapping, share_scope
 from enhancer.probe import MediaInfo
 from enhancer.stages.base import FALLBACK_NOTE, Progress, StageContext
 
-SEGMENT_SECONDS = 15.0
+SEGMENT_SECONDS = 15.0            # longest segment
+SEGMENT_MIN_SECONDS = 3.0
+SEGMENT_TARGET_COUNT = 4          # short videos still keep `SEGMENT_WORKERS` busy
+PLAN_FILE = "plan.json"           # frame spans the finished parts belong to
 STALL_SECONDS = 120.0             # no frame written to the encoder for this long -> abort
 STALL_ENV = "ENHANCE_STALL_SECONDS"
 STALL_FLOOR = 30.0                # the adaptive limit never goes below this
@@ -143,11 +154,13 @@ def pipeline_chain(steps: list[str]) -> str:
 
 
 def p1_command(src: Path, geo: Geometry, *, seek: float, frames: int, steps: list[str],
-               hardware: list[str], source_fd: int | None) -> list[str | Path]:
+               hardware: list[str], source_fd: int | None,
+               framerate: str | None = None) -> list[str | Path]:
     """ffmpeg that decodes and prepares the segment and writes the raw streams.
 
     `steps` is the per-frame chain (fps, stabilization, filter). The AI stream goes to stdout;
-    the full-size source goes to `source_fd` when the output blends it.
+    the full-size source goes to `source_fd` when the output blends it. With `framerate`,
+    `src` is a numbered PNG pattern (already prepared and interpolated frames).
     """
     head = pipeline_chain([*steps, "format=yuv420p10le"])
     if geo.mix == 0:
@@ -161,8 +174,10 @@ def p1_command(src: Path, geo: Geometry, *, seek: float, frames: int, steps: lis
         else:
             graph = f"[0:v]{head}[sg];[sg]split[sa][sb];[sa]{ai};[sb]null[ss]"
             maps = ["-map", "[sai]"]
+    start = (["-ss", f"{seek:.6f}"] if framerate is None
+             else ["-framerate", framerate, "-start_number", "1"])
     cmd: list[str | Path] = [tools.find("ffmpeg"), "-v", "error", "-nostdin", "-y", *hardware,
-                             "-ss", f"{seek:.6f}", "-i", src.resolve(), "-an", "-sn",
+                             *start, "-i", src.resolve(), "-an", "-sn",
                              "-filter_complex", graph, *maps, "-frames:v", str(frames),
                              "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"]
     if geo.blends:
@@ -208,7 +223,10 @@ class SegmentStats:
     ai_starved: float = 0.0         # AI thread waiting for decoded frames (decode is the limit)
     ai_blocked: float = 0.0         # AI thread waiting to hand frames to the encoder
     infer_seconds: float = 0.0
+    latencies_ms: list[float] = field(default_factory=list)    # only when timed (--debug)
     notes: list[str] = field(default_factory=list)
+    originals: int = 0             # source frames, when `--fps` interpolated them
+    interpolate_seconds: float = 0.0
 
 
 def _tune_pipe(fd: int) -> None:
@@ -281,11 +299,13 @@ class _Segment:
 
     def __init__(self, p1: list[str | Path], pf: list[str | Path], geo: Geometry, engine: Engine,
                  source_fds: tuple[int, int, int, int] | None, cancel: threading.Event,
-                 on_frames: Callable[[int], None], stall: float, cwd: Path | None) -> None:
+                 on_frames: Callable[[int], None], stall: float, cwd: Path | None,
+                 timed: bool = False) -> None:
         self.p1_cmd, self.pf_cmd, self.geo, self.engine = p1, pf, geo, engine
         self.fds = source_fds             # (src_r, src_w, fin_r, fin_w) or None
         self.open_fds = set(source_fds or ())     # fds this object must still close
         self.cancel, self.on_frames, self.stall, self.cwd = cancel, on_frames, stall, cwd
+        self.timed = timed                # record per-frame latency
         self.abort = threading.Event()
         self.errors: list[str] = []
         self.stats = SegmentStats()
@@ -333,6 +353,7 @@ class _Segment:
     def _infer(self, ai_in: queue.Queue, ai_out: queue.Queue) -> None:
         stats = self.stats
         started = time.monotonic()
+        entered: deque[float] | None = deque() if self.timed else None
 
         def frames() -> Iterator[np.ndarray]:
             while True:
@@ -341,10 +362,14 @@ class _Segment:
                 stats.ai_starved += time.monotonic() - waited
                 if item is ABORT or item is None:
                     return
+                if entered is not None:
+                    entered.append(time.monotonic())
                 yield item
 
         for out in self.engine.infer_stream(frames()):
             handed = time.monotonic()
+            if entered:                       # outputs keep the input order
+                stats.latencies_ms.append((handed - entered.popleft()) * 1000)
             ok = _put(ai_out, out, self.abort)
             stats.ai_blocked += time.monotonic() - handed
             if not ok:
@@ -531,10 +556,10 @@ class _Segment:
 def run_segment(p1: list[str | Path], pf: list[str | Path], geo: Geometry, engine: Engine,
                 fds: tuple[int, int, int, int] | None, cancel: threading.Event,
                 on_frames: Callable[[int], None], *, stall: float | None = None,
-                cwd: Path | None = None) -> SegmentStats:
+                cwd: Path | None = None, timed: bool = False) -> SegmentStats:
     """Run one segment's two processes and the Python relay; raises StreamError/Cancelled."""
     return _Segment(p1, pf, geo, engine, fds, cancel, on_frames,
-                    stall if stall is not None else stall_seconds(), cwd).run()
+                    stall if stall is not None else stall_seconds(), cwd, timed).run()
 
 
 def make_pipes() -> tuple[int, int, int, int]:
@@ -553,8 +578,15 @@ def graph_for(ctx: StageContext) -> Graph | None:
     if share is None:
         return None
     baked = None
+    baking: list[object] = []                   # commands run: none means the LUT was cached
+
+    def run(cmd: Any, *args: Any, **kwargs: Any) -> None:
+        baking.append(cmd)
+        ctx.run(cmd, *args, **kwargs)
+
+    started = time.monotonic()
     try:
-        baked = lut.prepare(share.grade, share.measured, share_scope(share), ctx.workdir, ctx.run)
+        baked = lut.prepare(share.grade, share.measured, share_scope(share), ctx.workdir, run)
     except tools.Cancelled:
         raise
     except Exception:  # noqa: BLE001 - the live chain gives the same picture, only slower
@@ -562,6 +594,10 @@ def graph_for(ctx: StageContext) -> Graph | None:
     # The iGPU belongs to OpenVINO and the encoder: nlmeans_vulkan next to them hung it
     # (i915 GPU HANG), so the CPU filters do the denoise and the deband here.
     graph = build_share(share, vulkan=False, baked=baked, research=mapping.NLMEANS_RESEARCH_FAST)
+    if ctx.debug.enabled:
+        source = "no horneado" if baked is None else "horneado" if baking else "en caché"
+        ctx.debug.event("filtro", "lut", f"{source} ({time.monotonic() - started:.2f} s)")
+        ctx.debug.event("filtro", "cadena", graph.chain or "(vacía)")
     return graph if graph.chain else None
 
 
@@ -583,6 +619,32 @@ class _Either:
         return self._cancel.is_set() or self._failed.is_set()
 
 
+def segment_length(duration: float) -> float:
+    """Seconds per segment: at least 4 segments (when 3 s each fit), none over 15 s.
+
+    Long videos keep 15 s; only when that would leave a tail under 3 s, or give fewer than 4
+    segments, the video is split evenly. Depends on the duration alone, so a rerun plans the same.
+    """
+    if duration <= 0:
+        return SEGMENT_SECONDS
+    tail = duration % SEGMENT_SECONDS
+    if (duration >= SEGMENT_TARGET_COUNT * SEGMENT_SECONDS
+            and (tail < 1e-6 or tail >= SEGMENT_MIN_SECONDS)):
+        return SEGMENT_SECONDS
+    fit = min(SEGMENT_TARGET_COUNT, int(duration / SEGMENT_MIN_SECONDS))
+    return duration / max(1, math.ceil(duration / SEGMENT_SECONDS - 1e-9), fit)
+
+
+def keep_plan(folder: Path, spans: list[tuple[int, int]]) -> None:
+    """Forget the finished parts when they were cut with another plan (or an unknown one)."""
+    record, text = folder / PLAN_FILE, json.dumps(spans)
+    if record.exists() and record.read_text() == text:
+        return
+    for marker in folder.glob("part_*.done"):
+        marker.unlink()
+    record.write_text(text)
+
+
 def segment_workers() -> int:
     try:
         return max(1, int(os.environ.get(WORKERS_ENV, SEGMENT_WORKERS)))
@@ -591,22 +653,25 @@ def segment_workers() -> int:
 
 
 def process(src: Path, dst: Path, info: MediaInfo, ctx: StageContext,
-            engine: Engine, geo: Geometry, *, segment_seconds: float = SEGMENT_SECONDS,
+            engine: Engine, geo: Geometry, *, segment_seconds: float | None = None,
             stabilizer: Any = None, stall: float | None = None,
-            workers: int | None = None) -> int:
+            workers: int | None = None, target: int | None = None) -> int:
     """Run every pending segment and join them into `dst`; return the frames produced now.
 
     `workers` segments run at the same time (the CPU side of one segment decodes and filters
     while another one is in the AI and the encoder). `stabilizer` comes from
-    `frames.prepare_stabilizer` (None: no stabilization).
+    `frames.prepare_stabilizer` (None: no stabilization). `target` is the `--fps` rate (above
+    the source's): each segment is interpolated at source resolution before the AI.
     """
     fps = info.fps or 1.0
     src, dst = src.resolve(), dst.resolve()       # children may run in another cwd
     ctx = dataclasses.replace(ctx, workdir=ctx.workdir.resolve())
-    chunks = frames.plan_chunks(info, segment_seconds)
+    chunks = frames.plan_chunks(info, segment_seconds or segment_length(info.duration or 0.0))
     parts = [part_path(ctx.workdir, c.index) for c in chunks]
     graph = graph_for(ctx)
     hardware = ffmpeg_args(graph)[0] if graph else []
+    (ctx.workdir / PARTS_DIR).mkdir(parents=True, exist_ok=True)
+    keep_plan(ctx.workdir / PARTS_DIR, [frames.frame_span(c, fps) for c in chunks])
     finished = {c.index for c, p in zip(chunks, parts, strict=True) if is_done(p)}
     if finished:
         word = "tramo" if len(finished) == 1 else "tramos"
@@ -614,19 +679,35 @@ def process(src: Path, dst: Path, info: MediaInfo, ctx: StageContext,
                             note=(f"{word} {frames.chunk_ranges([i + 1 for i in finished])} "
                                   f"{'reutilizado' if len(finished) == 1 else 'reutilizados'} "
                                   "de una corrida anterior")))
-    (ctx.workdir / PARTS_DIR).mkdir(parents=True, exist_ok=True)
-    counts = {c.index: frames.frame_span(c, fps)[1] for c in chunks}
+    out_fps = float(target or fps)
+    counts = {c.index: frames.frame_span(c, out_fps)[1] for c in chunks}
+    source = None
+    if target:
+        first, last_count = frames.frame_span(chunks[-1], fps)
+        source = interpolation.Source(
+            src, fps, target, first + last_count, (graph.chain,) if graph else (),
+            tuple(hardware), stabilizer)
+    gpu_lock = threading.Lock()
     live = {c.index: 0 for c in chunks}
     failed = threading.Event()
     gate = _Either(ctx.cancel, failed)
     errors: list[BaseException] = []
-    produced = 0
+    produced, interpolated, interpolate_seconds = 0, 0, 0.0
 
     def work(chunk: Any, part: Path) -> SegmentStats:
         def on_frames(done: int) -> None:
-            live[chunk.index] = done
-        return _segment(src, chunk, part, info, ctx, engine, geo, graph, hardware, stabilizer,
-                        stall, gate, on_frames)
+            # with --fps, interpolating is the first half of a segment and the AI the second
+            live[chunk.index] = (counts[chunk.index] + done) // 2 if source else done
+
+        if source is None:
+            return _segment(src, chunk, part, info, ctx, engine, geo, graph, hardware,
+                            stabilizer, stall, gate, on_frames)
+
+        def interpolating(fraction: float) -> None:
+            live[chunk.index] = int(counts[chunk.index] * fraction) // 2
+
+        return _interpolated_segment(source, chunk, part, ctx, engine, geo, stall, gate,
+                                     gpu_lock, on_frames, interpolating)
 
     def report() -> None:
         done = sum(counts[i] if i in finished else min(live[i], counts[i]) for i in counts)
@@ -639,6 +720,13 @@ def process(src: Path, dst: Path, info: MediaInfo, ctx: StageContext,
 
     pending = [(c, p) for c, p in zip(chunks, parts, strict=True) if c.index not in finished]
     report()
+    if ctx.debug.enabled:
+        _record_plan(ctx, info, chunks, len(finished), len(pending),
+                     workers or segment_workers(), engine, geo)
+        if target:
+            ctx.debug.event("fps", "interpolador", interpolation.method())
+            ctx.debug.event("fps", "objetivo", target)
+    pool_started = time.monotonic()
     with ThreadPoolExecutor(max_workers=workers or segment_workers()) as pool:
         futures = {pool.submit(work, c, p): c for c, p in pending}
         try:
@@ -653,9 +741,19 @@ def process(src: Path, dst: Path, info: MediaInfo, ctx: StageContext,
                         continue
                     stats = future.result()
                     produced += stats.frames
+                    if source:
+                        interpolated += stats.frames
+                        interpolate_seconds += stats.interpolate_seconds
+                        _record_interpolation(ctx, chunk.index + 1, stats)
                     finished.add(chunk.index)
-                    ctx.report(Progress(STEP_STREAM, None, note=_note(
-                        chunk.index + 1, len(chunks), stats)))
+                    if ctx.debug.enabled:
+                        _record_segment(ctx, chunk.index + 1, stats,
+                                        not isinstance(engine, IdentityEngine))
+                    note = _note(chunk.index + 1, len(chunks), stats)
+                    if source:
+                        note += (f" · interpolar ({stats.originals} -> {stats.frames}) "
+                                 f"{stats.interpolate_seconds:.1f} s")
+                    ctx.report(Progress(STEP_STREAM, None, note=note))
                 report()
         finally:
             failed.set()                    # on any exit the rest of the workers stop
@@ -663,9 +761,100 @@ def process(src: Path, dst: Path, info: MediaInfo, ctx: StageContext,
         raise tools.Cancelled()
     if errors:
         raise next((e for e in errors if not isinstance(e, tools.Cancelled)), errors[0])
+    if ctx.debug.enabled and pending:
+        wall = time.monotonic() - pool_started
+        ctx.debug.event("tramos", "pared_s", wall)
+        ctx.debug.event("tramos", "cuadros_por_s", produced / wall if wall else 0.0)
+    if interpolated:
+        ctx.debug.event("fps", "cuadros_generados", interpolated)
+        ctx.debug.event("fps", "tiempo_s", interpolate_seconds)
+        if interpolation.method() == interpolation.RIFE:
+            calibration.record(interpolation.CALIBRATION_STAGE, interpolation.RIFE, 1,
+                               geo.source[0] * geo.source[1] / 1e6, interpolated,
+                               interpolate_seconds)
     ctx.report(Progress(frames.STEP_CONCAT, 1.0))
     frames.concat(parts, src, info, dst, ctx)
     return produced
+
+
+def _record_interpolation(ctx: StageContext, index: int, stats: SegmentStats) -> None:
+    ctx.debug.event("fps", f"tramo {index}", f"{stats.originals} -> {stats.frames} cuadros, "
+                    f"interpolar {stats.interpolate_seconds:.1f} s")
+    ctx.debug.samples("fps", "interpolar_s", stats.interpolate_seconds)
+
+
+@contextmanager
+def _turn(lock: threading.Lock, cancel: Any) -> Iterator[None]:
+    """Hold the GPU; gives up (Cancelled) while waiting if the run is being stopped."""
+    while not lock.acquire(timeout=POLL):
+        if cancel.is_set():
+            raise tools.Cancelled()
+    try:
+        yield
+    finally:
+        lock.release()
+
+
+def _interpolated_segment(source: interpolation.Source, chunk: Any, part: Path,
+                          ctx: StageContext, engine: Engine, geo: Geometry,
+                          stall: float | None, cancel: Any, gpu_lock: threading.Lock,
+                          on_frames: Callable[[int], None],
+                          interpolating: Callable[[float], None]) -> SegmentStats:
+    """One segment with `--fps`: interpolate at source size, then the AI pipe over the PNGs."""
+    rate = frames.rate(source.target)
+    work = ctx.workdir / PARTS_DIR / f"fps_{chunk.index}"
+    for stale in (part, part.with_suffix(".done")):
+        stale.unlink(missing_ok=True)
+    tmp = part.with_name(f"{part.stem}.part{part.suffix}")
+    try:
+        made = interpolation.segment(
+            source, chunk, work, ctx, lambda: _turn(gpu_lock, cancel), cancel,
+            stall if stall is not None else stall_seconds(), interpolating)
+        turn = (_turn(gpu_lock, cancel) if interpolation.method() == interpolation.RIFE
+                else nullcontext())
+        with turn:
+            stats = _attempt(made.pattern, tmp, geo, engine, ctx, rate, 0.0, made.frames, [],
+                             [], None, on_frames, stall, cancel, chunk.index + 1,
+                             framerate=rate)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    tmp.replace(part)
+    part.with_suffix(".done").touch()
+    stats.originals, stats.interpolate_seconds = made.originals, made.seconds
+    return stats
+
+
+def _record_plan(ctx: StageContext, info: MediaInfo, chunks: list, reused: int, pending: int,
+                 workers: int, engine: Engine, geo: Geometry) -> None:
+    debug = ctx.debug
+    longest = max((c.duration for c in chunks), default=0.0)
+    debug.event("tramos", "plan", f"{len(chunks)} tramo(s) de hasta {longest:.1f} s para "
+                f"{info.duration or 0.0:.1f} s de video (entre {SEGMENT_MIN_SECONDS:g} y "
+                f"{SEGMENT_SECONDS:g} s; al menos {SEGMENT_TARGET_COUNT} si caben)")
+    debug.event("tramos", "reutilizados", reused)
+    debug.event("tramos", "trabajadores", workers)
+    debug.event("tramos", "en_paralelo", min(workers, pending) if pending else None)
+    if not isinstance(engine, IdentityEngine):
+        debug.event("ia", "motor", type(engine).__name__)
+        debug.event("ia", "tamaño", f"{geo.ai_in[0]}x{geo.ai_in[1]} -> "
+                    f"{geo.ai_out[0]}x{geo.ai_out[1]}, mezcla {geo.mix} %")
+        debug.event("ia", "entrada_pct", ctx.options.ia_input)
+
+
+def _record_segment(ctx: StageContext, index: int, stats: SegmentStats, ai: bool) -> None:
+    debug = ctx.debug
+    debug.event("tramos", f"tramo {index}", f"{stats.frames} cuadros en {stats.seconds:.1f} s")
+    if not ai:
+        return
+    active = max(0.0, stats.infer_seconds - stats.ai_starved - stats.ai_blocked)
+    for key, value in (("hilo_s", stats.infer_seconds), ("activa_s", active),
+                       ("espera_decodificar_s", stats.ai_starved),
+                       ("espera_codificar_s", stats.ai_blocked)):
+        debug.samples("ia", key, value)
+    if stats.infer_seconds:
+        debug.samples("ia", "cuadros_por_s", stats.frames / stats.infer_seconds)
+    for latency in stats.latencies_ms:
+        debug.samples("ia", "latencia_ms", latency)
 
 
 def _segment(src: Path, chunk: Any, part: Path, info: MediaInfo, ctx: StageContext,
@@ -704,7 +893,7 @@ def _segment(src: Path, chunk: Any, part: Path, info: MediaInfo, ctx: StageConte
 def _attempt(src: Path, tmp: Path, geo: Geometry, engine: Engine, ctx: StageContext, rate: str,
              seek: float, wanted: int, steps: list[str], hardware: list[str], cwd: Path | None,
              report: Callable[[int], None], stall: float | None, cancel: Any,
-             index: int = 0) -> SegmentStats:
+             index: int = 0, framerate: str | None = None) -> SegmentStats:
     """Run one segment. A broken hardware encoder is repeated on the CPU, and any other failure
     is retried once after the AI engine recovers (a GPU abort is usually a one-off)."""
     retried = fell_back = False
@@ -713,12 +902,12 @@ def _attempt(src: Path, tmp: Path, geo: Geometry, engine: Engine, ctx: StageCont
         generation = getattr(engine, "generation", 0)
         fds = make_pipes() if geo.blends else None
         p1 = p1_command(src, geo, seek=seek, frames=wanted, steps=steps, hardware=hardware,
-                        source_fd=fds[1] if fds else None)
+                        source_fd=fds[1] if fds else None, framerate=framerate)
         pf = pf_command(tmp, geo, rate, ctx.options, source_fd=fds[2] if fds else None)
         try:
             started = time.monotonic()
             stats = run_segment(p1, pf, geo, engine, fds, cancel, report, stall=stall,
-                                cwd=cwd)
+                                cwd=cwd, timed=ctx.debug.enabled)
             ctx.trace.command([str(c) for c in p1], stats.seconds, 0, "")
             ctx.trace.command([str(c) for c in pf], time.monotonic() - started, 0, "")
             return stats
@@ -731,6 +920,7 @@ def _attempt(src: Path, tmp: Path, geo: Geometry, engine: Engine, ctx: StageCont
             elif not retried and not cancel.is_set():
                 retried = True
                 reason = str(exc).splitlines()[0][:120]
+                ctx.debug.event("tramos", "reintento", f"tramo {index}: {reason}")
                 ctx.report(Progress(STEP_STREAM, None,
                                     note=RETRY_NOTE.format(index=index, reason=reason)))
                 recover = getattr(engine, "recover", None)

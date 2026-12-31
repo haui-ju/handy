@@ -109,3 +109,13 @@ def test_fingerprint_counts_model_and_mix_only_when_they_apply():
     assert (Options(mode="ai", model="fast").fingerprint()
             == Options(mode="ai", model="fast", ia_mix=70).fingerprint())
     assert Options(ia_mix=70).fingerprint() == Options().fingerprint()     # clean mode
+
+
+def test_zoom_cap_range_default_and_fingerprint() -> None:
+    assert Options().stabilize_zoom_max == 8
+    for bad in (-1, 31):
+        with pytest.raises(OptionsError, match="estabilizar-zoom-max"):
+            Options(stabilize_zoom_max=bad)
+    on = Options(stabilize="normal")
+    assert on.fingerprint() != Options(stabilize="normal", stabilize_zoom_max=30).fingerprint()
+    assert Options().fingerprint() == Options(stabilize_zoom_max=30).fingerprint()

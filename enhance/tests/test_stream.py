@@ -1,6 +1,7 @@
 """Streaming engine with a fake AI (nearest x4, no GPU) over a tiny synthetic video."""
 from __future__ import annotations
 
+import dataclasses
 import subprocess
 import threading
 import time
@@ -12,7 +13,7 @@ import pytest
 
 from enhancer import frames, stream, tools
 from enhancer.options import Options
-from enhancer.probe import probe
+from enhancer.probe import MediaInfo, probe
 from enhancer.stages.base import Progress, StageContext
 from enhancer.stages.upscale import engine_for
 
@@ -173,6 +174,64 @@ def _strength():
     return stabilize.resolve("suave")
 
 
+# --- segment plan (tramos-adaptativos) -----------------------------------------------------------
+@pytest.mark.parametrize(("duration", "count"),
+                         [(2, 1), (5, 1), (7, 2), (12, 4), (15.7, 4), (56, 4), (61, 5),
+                          (600, 40), (610, 41)])
+def test_segment_plan(duration, count):
+    info = dataclasses.replace(_info(), duration=duration)
+    chunks = frames.plan_chunks(info, stream.segment_length(duration))
+    assert len(chunks) == count
+    assert sum(c.duration for c in chunks) == pytest.approx(duration)
+    shortest = min(duration, stream.SEGMENT_MIN_SECONDS)
+    assert all(shortest - 1e-6 <= c.duration <= 15 + 1e-6 for c in chunks)
+
+
+def test_long_videos_keep_15_second_segments():
+    assert stream.segment_length(600) == stream.segment_length(3600) == 15.0
+
+
+def _info() -> MediaInfo:
+    return MediaInfo("video", 64, 48, 12.0, 10.0, 120, False, False, None, 0)
+
+
+def test_cancel_then_resume_reuses_finished_segments(tmp_path):
+    video = tmp_path / "long.mp4"
+    tools.run([tools.find("ffmpeg"), "-v", "error", "-y", "-f", "lavfi", "-i",
+               "testsrc=size=64x48:rate=10:duration=12", "-pix_fmt", "yuv420p", video],
+              cancel=threading.Event())
+    info, geo = setup(video)
+    cancel = threading.Event()
+    ctx = make_ctx(tmp_path, [], cancel)
+
+    def stop_after_first(event: Progress) -> None:
+        if (event.note or "").startswith("tramo 1/4:"):
+            cancel.set()
+
+    ctx = dataclasses.replace(ctx, report=stop_after_first)
+    with pytest.raises(tools.Cancelled):
+        stream.process(video, tmp_path / "a.mp4", info, ctx,
+                       FakeEngine(*geo.ai_in[::-1], delay=0.02), geo, workers=1)
+    events: list[Progress] = []
+    again = make_ctx(tmp_path, events)
+    produced = stream.process(video, tmp_path / "b.mp4", info, again,
+                              FakeEngine(*geo.ai_in[::-1]), geo)
+    assert any(e.reused and 1 in e.reused for e in events)
+    assert 0 < produced <= 90
+    assert probe(tmp_path / "b.mp4").frame_count == 120
+
+
+def test_parts_of_another_plan_are_not_reused(video_progressive, tmp_path):
+    info, geo = setup(video_progressive)
+    events: list[Progress] = []
+    ctx = make_ctx(tmp_path, events)
+    engine = FakeEngine(*geo.ai_in[::-1])
+    stream.process(video_progressive, tmp_path / "a.mp4", info, ctx, engine, geo,
+                   segment_seconds=1.0)
+    produced = stream.process(video_progressive, tmp_path / "b.mp4", info, ctx, engine, geo)
+    assert produced == 50 and not any(e.reused for e in events)
+
+
 # --- robustness (motor-rapido-robusto) ---------------------------------------------------------
 class FlakyEngine(FakeEngine):
     """Raises (like a GPU abort) on the first run; `recover` is recorded."""
@@ -242,8 +301,6 @@ def test_stall_limit_never_exceeds_a_small_cap():
 
 
 def test_rapido_replaces_vulkan_filters_with_cpu_ones(tmp_path, monkeypatch):
-    import dataclasses
-
     from enhancer.grading import Grade, Share
     from enhancer.grading.schema import Detail, NoiseReduction
     detail = Detail(reduccion_ruido=NoiseReduction(luminancia=15, color=15, calidad="alta"),

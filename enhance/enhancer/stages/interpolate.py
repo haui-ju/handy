@@ -238,7 +238,7 @@ class InterpolateStage:
         target = effective_target(requested)
         if target != requested:
             ctx.report(Progress(STEP_INTERPOLATE, None, note=f"--fps limitado a {MAX_FPS}"))
-        _check_installed()
+        check_installed()
         produced: list[int] = []
         stabilizer = frames.prepare_stabilizer(src, info, ctx)
         transform = make_transform(ctx, src, info, target, run_rife, produced, stabilizer)
@@ -249,7 +249,7 @@ class InterpolateStage:
                            sum(produced), time.monotonic() - started)
 
 
-def _check_installed() -> None:
+def check_installed() -> None:
     """Fail early with the Spanish ToolMissing message if RIFE or its model is absent."""
     tools.find(BINARY)
     if not (tools.models_dir(MODELS_TOOL) / MODEL).is_dir():

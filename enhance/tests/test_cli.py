@@ -274,3 +274,9 @@ def test_help_describes_filtro_and_lists_filters(capsys):
         cli.main(["--help"])
     out = capsys.readouterr().out
     assert "--filtro" in out and "invierno" in out and "normal" in out
+
+
+def test_zoom_cap_reaches_options(captured, inp, tmp_path):
+    cli.main([str(inp), str(tmp_path / "o"), "--estabilizar", "--estabilizar-zoom-max", "15"])
+    assert captured[-1].stabilize_zoom_max == 15
+    assert cli.main([str(inp), str(tmp_path / "o"), "--estabilizar-zoom-max", "40"]) == 2
