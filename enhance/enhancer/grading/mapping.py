@@ -81,6 +81,7 @@ HQDN3D_SPATIAL_PER_POINT = 0.06
 HQDN3D_TEMPORAL_PER_POINT = 0.08
 NLMEANS_MIN, NLMEANS_PER_POINT = 1.0, 0.07
 NLMEANS_PATCH, NLMEANS_RESEARCH = 3, 7
+NLMEANS_RESEARCH_FAST = 5                  # CPU path of the fast engine: half the cost, same look
 DEBAND_PLACEBO_THRESHOLD = (1.0, 0.07)     # base, per point
 DEBAND_PLACEBO_GRAIN = 3
 DEBAND_CPU_THRESHOLD = (0.01, 0.0005)
@@ -309,7 +310,8 @@ def noise_strength(detail: Detail) -> float:
     return max(detail.reduccion_ruido.luminancia, detail.reduccion_ruido.color)
 
 
-def denoise(detail: Detail, *, vulkan: bool) -> tuple[str, bool]:
+def denoise(detail: Detail, *, vulkan: bool,
+            research: int = NLMEANS_RESEARCH) -> tuple[str, bool]:
     """Return (fragment, uses_vulkan). `rapida` is hqdn3d; `alta` is nlmeans (GPU if possible)."""
     nr = detail.reduccion_ruido
     if not (nr.luminancia or nr.color):
@@ -319,7 +321,7 @@ def denoise(detail: Detail, *, vulkan: bool) -> tuple[str, bool]:
         lt, ct = (v * HQDN3D_TEMPORAL_PER_POINT for v in (nr.luminancia, nr.color))
         return f"hqdn3d={num(ls)}:{num(cs)}:{num(lt)}:{num(ct)}", False
     strength = num(NLMEANS_MIN + noise_strength(detail) * NLMEANS_PER_POINT)
-    args = f"s={strength}:p={NLMEANS_PATCH}:r={NLMEANS_RESEARCH}"
+    args = f"s={strength}:p={NLMEANS_PATCH}:r={research}"
     if vulkan:
         return (f"format=yuv420p10le,hwupload,nlmeans_vulkan={args},hwdownload,"
                 "format=yuv420p10le"), True

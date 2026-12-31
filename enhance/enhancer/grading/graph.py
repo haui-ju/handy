@@ -59,9 +59,10 @@ def _join(parts: list[str]) -> str:
     return ",".join(part for part in parts if part)
 
 
-def _prepare(grade: Grade, vulkan: bool) -> tuple[list[str], bool]:
+def _prepare(grade: Grade, vulkan: bool,
+             research: int = mapping.NLMEANS_RESEARCH) -> tuple[list[str], bool]:
     """Steps 1-2, run in the source format: technical fixes and denoise."""
-    denoise, used = mapping.denoise(grade.detalle, vulkan=vulkan)
+    denoise, used = mapping.denoise(grade.detalle, vulkan=vulkan, research=research)
     return [mapping.deflicker(grade.correccion), mapping.deblock(grade.correccion), denoise], used
 
 
@@ -130,10 +131,10 @@ def _compose(prepare: list[str], body: list[str], grain: str) -> str:
 
 
 def build_graph(grade: Grade, measured: Measured | None, *, vulkan: bool,
-                baked: Path | None = None) -> Graph:
+                baked: Path | None = None, research: int = mapping.NLMEANS_RESEARCH) -> Graph:
     """Translate `grade` into a filtergraph. `vulkan=False` falls back to CPU nlmeans/deband.
     `baked` is a HaldCLUT of `point_ops(..., "all")` (see `lut.py`) that replaces them."""
-    prepare, gpu_denoise = _prepare(grade, vulkan)
+    prepare, gpu_denoise = _prepare(grade, vulkan, research)
     finish, gpu_deband = _finish(grade, vulkan)
     color = [lut_step(baked)] if baked else [*_fixes(grade, measured), *_look(grade)]
     body = [*color, *finish]
@@ -142,10 +143,10 @@ def build_graph(grade: Grade, measured: Measured | None, *, vulkan: bool,
 
 
 def build_pre(grade: Grade, measured: Measured | None, *, vulkan: bool,
-              baked: Path | None = None) -> Graph:
+              baked: Path | None = None, research: int = mapping.NLMEANS_RESEARCH) -> Graph:
     """Technical correction applied before the AI: deflicker, deblock, denoise and the measured
     white balance / levels / zone tint. Outputs `rgb24` when the color block runs (PNG frames)."""
-    prepare, gpu = _prepare(grade, vulkan)
+    prepare, gpu = _prepare(grade, vulkan, research)
     fixes = [lut_step(baked)] if baked else [part for part in _fixes(grade, measured) if part]
     parts = list(prepare)
     if fixes:
@@ -181,13 +182,17 @@ def share_scope(share: Share) -> str:
     return "all" if share.whole() else "pre" if share.pre else "post"
 
 
-def build_share(share: Share, *, vulkan: bool, baked: Path | None = None) -> Graph:
+def build_share(share: Share, *, vulkan: bool, baked: Path | None = None,
+                research: int = mapping.NLMEANS_RESEARCH) -> Graph:
     """Graph for what `share` covers: pre+post together is exactly `build_graph`.
     `baked` is the LUT of `share_scope(share)`."""
     if share.whole():
-        return build_graph(share.grade, share.measured, vulkan=vulkan, baked=baked)
-    build = build_pre if share.pre else build_post
-    return build(share.grade, share.measured, vulkan=vulkan, baked=baked)
+        return build_graph(share.grade, share.measured, vulkan=vulkan, baked=baked,
+                           research=research)
+    if share.pre:
+        return build_pre(share.grade, share.measured, vulkan=vulkan, baked=baked,
+                         research=research)
+    return build_post(share.grade, share.measured, vulkan=vulkan, baked=baked)
 
 
 def ffmpeg_args(graph: Graph) -> tuple[list[str], list[str]]:

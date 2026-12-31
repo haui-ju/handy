@@ -34,13 +34,18 @@ from typing import Any, Protocol
 import numpy as np
 
 from enhancer import encode, frames, stabilize, tools
-from enhancer.grading import Graph, Share, build_share, ffmpeg_args, lut, share_scope
+from enhancer.grading import Graph, Share, build_share, ffmpeg_args, lut, mapping, share_scope
 from enhancer.probe import MediaInfo
 from enhancer.stages.base import FALLBACK_NOTE, Progress, StageContext
 
 SEGMENT_SECONDS = 15.0
 STALL_SECONDS = 120.0             # no frame written to the encoder for this long -> abort
 STALL_ENV = "ENHANCE_STALL_SECONDS"
+STALL_FLOOR = 30.0                # the adaptive limit never goes below this
+STALL_FACTOR = 50.0               # times the slowest recent frame interval
+STALL_WARMUP = 10                 # frames measured before the limit adapts
+STALL_WINDOW = 30                 # recent intervals kept
+RETRY_NOTE = "tramo {index}: falló, se reintenta una vez ({reason})"
 SEGMENT_WORKERS = 2               # segments in flight: CPU decode of one overlaps the AI of another
 WORKERS_ENV = "ENHANCE_SEGMENT_WORKERS"
 SCALER_ENV = "ENHANCE_SCALER"          # experiments: ffmpeg scale flags of the final resize
@@ -76,6 +81,9 @@ class Engine(Protocol):
     out_shape: tuple[int, int]      # (height, width) of the output frames
 
     def infer_stream(self, frames: Iterable[np.ndarray]) -> Iterator[np.ndarray]: ...
+
+    # Optional: `generation` (int) and `recover(generation)` rebuild the device state after a
+    # failed segment, only if nobody else did since `generation` (segments share the engine).
 
 
 class IdentityEngine:
@@ -255,6 +263,19 @@ def stall_seconds() -> float:
         return STALL_SECONDS
 
 
+def stall_limit(cap: float, intervals: Iterable[float]) -> float:
+    """Seconds without a written frame before the watchdog aborts.
+
+    Until `STALL_WARMUP` intervals are measured it is `cap` (first frames wait for the model and
+    the decoder). Afterwards it follows the measured pace: `STALL_FACTOR` times the slowest
+    recent interval, never below `STALL_FLOOR` and never above `cap`.
+    """
+    seen = list(intervals)
+    if len(seen) < STALL_WARMUP:
+        return cap
+    return min(cap, max(min(STALL_FLOOR, cap), STALL_FACTOR * max(seen)))
+
+
 class _Segment:
     """One P1 + PF run with its threads; `run()` returns the stats or raises."""
 
@@ -427,6 +448,7 @@ class _Segment:
     def _watch(self) -> None:
         p1, pf = self.procs["P1"], self.procs["PF"]
         last, moved = -1, time.monotonic()
+        intervals: deque[float] = deque(maxlen=STALL_WINDOW)
         while True:
             if self.cancel.is_set():
                 self.abort.set()
@@ -442,10 +464,14 @@ class _Segment:
                 break
             now = time.monotonic()
             if self.written != last:
+                if last >= 0:                     # seconds per frame of this burst
+                    intervals.append((now - moved) / (self.written - last))
                 last, moved = self.written, now
                 self.on_frames(self.written)
-            elif now - moved > self.stall:
-                self._raise(f"sin avance durante {self.stall:.0f} s (tubería detenida)")
+            else:
+                limit = stall_limit(self.stall, intervals)
+                if now - moved > limit:
+                    self._raise(f"sin avance durante {limit:.0f} s (tubería detenida)")
             time.sleep(POLL)
         deadline = time.monotonic() + JOIN_SECONDS
         for thread in self.threads:
@@ -533,8 +559,9 @@ def graph_for(ctx: StageContext) -> Graph | None:
         raise
     except Exception:  # noqa: BLE001 - the live chain gives the same picture, only slower
         baked = None
-    from enhancer import vulkan
-    graph = build_share(share, vulkan=vulkan.available(), baked=baked)
+    # The iGPU belongs to OpenVINO and the encoder: nlmeans_vulkan next to them hung it
+    # (i915 GPU HANG), so the CPU filters do the denoise and the deband here.
+    graph = build_share(share, vulkan=False, baked=baked, research=mapping.NLMEANS_RESEARCH_FAST)
     return graph if graph.chain else None
 
 
@@ -666,7 +693,7 @@ def _segment(src: Path, chunk: Any, part: Path, info: MediaInfo, ctx: StageConte
         stale.unlink(missing_ok=True)
     tmp = part.with_name(f"{part.stem}.part{part.suffix}")
     stats = _attempt(src, tmp, geo, engine, ctx, rate, seek, wanted, steps, hardware, cwd,
-                     on_frames, stall, cancel)
+                     on_frames, stall, cancel, chunk.index + 1)
     tmp.replace(part)
     part.with_suffix(".done").touch()
     if cwd:
@@ -676,10 +703,14 @@ def _segment(src: Path, chunk: Any, part: Path, info: MediaInfo, ctx: StageConte
 
 def _attempt(src: Path, tmp: Path, geo: Geometry, engine: Engine, ctx: StageContext, rate: str,
              seek: float, wanted: int, steps: list[str], hardware: list[str], cwd: Path | None,
-             report: Callable[[int], None], stall: float | None, cancel: Any) -> SegmentStats:
-    """Run one segment; if the hardware encoder breaks, repeat it once on the CPU."""
-    for attempt in (1, 2):
+             report: Callable[[int], None], stall: float | None, cancel: Any,
+             index: int = 0) -> SegmentStats:
+    """Run one segment. A broken hardware encoder is repeated on the CPU, and any other failure
+    is retried once after the AI engine recovers (a GPU abort is usually a one-off)."""
+    retried = fell_back = False
+    while True:
         was_hw = encode.backend(ctx.options) == "hw"
+        generation = getattr(engine, "generation", 0)
         fds = make_pipes() if geo.blends else None
         p1 = p1_command(src, geo, seek=seek, frames=wanted, steps=steps, hardware=hardware,
                         source_fd=fds[1] if fds else None)
@@ -693,14 +724,23 @@ def _attempt(src: Path, tmp: Path, geo: Geometry, engine: Engine, ctx: StageCont
             return stats
         except StreamError as exc:
             ctx.trace.command([str(c) for c in pf], 0.0, 1, str(exc))
-            if attempt == 2 or not exc.encoder_failed or not was_hw:
+            if exc.encoder_failed and was_hw and not fell_back:
+                fell_back = True
+                encode.mark_hw_failed()
+                ctx.report(Progress(STEP_STREAM, None, note=FALLBACK_NOTE))
+            elif not retried and not cancel.is_set():
+                retried = True
+                reason = str(exc).splitlines()[0][:120]
+                ctx.report(Progress(STEP_STREAM, None,
+                                    note=RETRY_NOTE.format(index=index, reason=reason)))
+                recover = getattr(engine, "recover", None)
+                if recover:
+                    recover(generation)
+            else:
                 raise
-            encode.mark_hw_failed()
-            ctx.report(Progress(STEP_STREAM, None, note=FALLBACK_NOTE))
         except tools.Cancelled:
             ctx.trace.command([str(c) for c in pf], 0.0, None, "cancelado")
             raise
-    raise AssertionError("unreachable")
 
 
 def _note(index: int, total: int, stats: SegmentStats) -> str:

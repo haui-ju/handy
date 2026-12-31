@@ -13,6 +13,7 @@ import hashlib
 import importlib.util
 import os
 import pickle
+import threading
 import zipfile
 from collections import deque
 from collections.abc import Callable, Iterable, Iterator
@@ -32,6 +33,7 @@ MODEL_DIR = VENDOR / "models" / "openvino"
 UPSCALE = 4                 # the network enlarges x4 (the stream stage combines it with x2)
 DEVICE = "GPU"
 REQUESTS = 4                # asynchronous inference requests in flight
+INFER_TIMEOUT_MS = 60_000   # one frame never takes this long: the GPU hung
 CALIBRATION_FRAMES = 14
 CALIBRATION_ENV = "ENHANCE_CALIBRATION_FRAMES"   # experiments: more frames, other cache file
 PRECISION_ENV = "ENHANCE_PRECISION"              # experiments: "fp16" skips INT8
@@ -261,20 +263,34 @@ class OpenVinoEngine:
     """
 
     def __init__(self, xml: Path, height: int, width: int, *, requests: int = REQUESTS) -> None:
-        import openvino as ov
         self.shape = (height, width)
         self.out_shape = (height * UPSCALE, width * UPSCALE)
+        self._xml, self.depth = xml, requests
+        self._lock = threading.Lock()
+        self.generation = 0
+        self._compiled = self._compile()
+
+    def _compile(self) -> Any:
+        import openvino as ov
         core = ov.Core()
         MODEL_DIR.joinpath("cache").mkdir(parents=True, exist_ok=True)
         core.set_property({"CACHE_DIR": str(MODEL_DIR / "cache")})
-        model = _with_u8_io(ov, core.read_model(str(xml)))
-        compiled = core.compile_model(model, DEVICE, {"PERFORMANCE_HINT": "THROUGHPUT",
-                                                      "INFERENCE_PRECISION_HINT": "f16"})
-        self._compiled, self.depth = compiled, requests
+        model = _with_u8_io(ov, core.read_model(str(self._xml)))
+        return core.compile_model(model, DEVICE, {"PERFORMANCE_HINT": "THROUGHPUT",
+                                                  "INFERENCE_PRECISION_HINT": "f16"})
+
+    def recover(self, generation: int) -> None:
+        """Compile the network again after a device error. Segments share the engine, so it only
+        happens if nobody did it since `generation` (the value read before the failed run)."""
+        with self._lock:
+            if generation == self.generation:
+                self._compiled = self._compile()
+                self.generation += 1
 
     def infer_stream(self, frames: Iterable[np.ndarray]) -> Iterator[np.ndarray]:
         pending: deque[Any] = deque()
-        requests = [self._compiled.create_infer_request() for _ in range(self.depth)]
+        compiled = self._compiled
+        requests = [compiled.create_infer_request() for _ in range(self.depth)]
         for index, frame in enumerate(frames):         # own requests: streams can run together
             if len(pending) >= self.depth:
                 yield self._collect(pending.popleft())
@@ -286,7 +302,8 @@ class OpenVinoEngine:
 
     @staticmethod
     def _collect(request: Any) -> np.ndarray:
-        request.wait()
+        if not request.wait_for(INFER_TIMEOUT_MS):
+            raise OpenVinoError("la GPU no respondió a una inferencia (¿se colgó?)")
         return np.array(request.get_output_tensor(0).data[0], copy=True)
 
 

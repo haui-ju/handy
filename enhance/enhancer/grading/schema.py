@@ -165,7 +165,8 @@ class NoiseReduction:
     color: float = _num(0, 0, 100, "Color", "limpia las manchas de color")
     calidad: str = _choice(
         "rapida", ("rapida", "alta"), "Calidad",
-        "rapida = hqdn3d en CPU; alta = nlmeans en la GPU Vulkan (en CPU es más lento)")
+        "rapida = hqdn3d en CPU; alta = nlmeans (GPU Vulkan si hay; el motor rápido lo hace "
+        "en CPU para no pelear con la IA)")
 
 
 @dataclass(frozen=True)

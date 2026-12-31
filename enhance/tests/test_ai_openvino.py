@@ -61,3 +61,18 @@ def test_real_engine_upscales_x4(tmp_path, monkeypatch):
     frame = np.full((32, 48, 3), 128, np.uint8)
     out = list(engine.infer_stream([frame, frame, frame]))
     assert len(out) == 3 and out[0].shape == (128, 192, 3) and out[0].dtype == np.uint8
+
+
+@pytest.mark.skipif(not usable, reason="OpenVINO o la GPU no disponibles")
+def test_recover_recompiles_once_per_generation(tmp_path, monkeypatch):
+    monkeypatch.setattr(ov, "MODEL_DIR", tmp_path)
+    monkeypatch.setattr(ov, "weights_path", lambda: Path(__file__).resolve().parent.parent /
+                        "vendor/models/openvino" / ov.WEIGHTS_FILE)
+    xml, _ = ov.ensure_model(32, 48)
+    engine = ov.OpenVinoEngine(xml, 32, 48)
+    before = engine._compiled
+    engine.recover(0)
+    engine.recover(0)                         # a sibling segment asks again: no second rebuild
+    assert engine.generation == 1 and engine._compiled is not before
+    frame = np.full((32, 48, 3), 128, np.uint8)
+    assert len(list(engine.infer_stream([frame]))) == 1

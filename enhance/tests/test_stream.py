@@ -171,3 +171,90 @@ def test_relative_paths_work_when_a_child_uses_another_cwd(video_progressive, tm
 def _strength():
     from enhancer import stabilize
     return stabilize.resolve("suave")
+
+
+# --- robustness (motor-rapido-robusto) ---------------------------------------------------------
+class FlakyEngine(FakeEngine):
+    """Raises (like a GPU abort) on the first run; `recover` is recorded."""
+
+    def __init__(self, *args: int, failures: int = 1) -> None:
+        super().__init__(*args)
+        self.failures, self.generation, self.recovered = failures, 0, []
+
+    def recover(self, generation: int) -> None:
+        self.recovered.append(generation)
+        self.generation += 1
+
+    def infer_stream(self, frames_in: Iterable[np.ndarray]) -> Iterator[np.ndarray]:
+        if self.failures > 0:
+            self.failures -= 1
+            raise RuntimeError("Abort (compute runtime)")
+        yield from super().infer_stream(frames_in)
+
+
+def test_failed_segment_is_retried_once_after_recovering(video_progressive, tmp_path):
+    info, geo = setup(video_progressive)
+    events: list[Progress] = []
+    engine = FlakyEngine(*geo.ai_in[::-1])
+    dst = tmp_path / "out.mp4"
+    produced = stream.process(video_progressive, dst, info, make_ctx(tmp_path, events),
+                              engine, geo)
+    assert produced == probe(dst).frame_count == 50
+    assert engine.recovered == [0]
+    assert any("reintenta" in (e.note or "") for e in events)
+
+
+def test_second_failure_fails_the_file(video_progressive, tmp_path):
+    info, geo = setup(video_progressive)
+    engine = FlakyEngine(*geo.ai_in[::-1], failures=2)
+    with pytest.raises(stream.StreamError, match="Abort"):
+        stream.process(video_progressive, tmp_path / "o.mp4", info, make_ctx(tmp_path, []),
+                       engine, geo, workers=1)
+    assert engine.recovered == [0]            # recovered once, not in a loop
+
+
+def test_cancel_is_not_retried(video_progressive, tmp_path):
+    info, geo = setup(video_progressive)
+    cancel = threading.Event()
+    cancel.set()
+    engine = FlakyEngine(*geo.ai_in[::-1])
+    with pytest.raises(tools.Cancelled):
+        stream.process(video_progressive, tmp_path / "o.mp4", info,
+                       make_ctx(tmp_path, [], cancel), engine, geo)
+    assert engine.recovered == []
+
+
+def test_stall_limit_waits_for_the_warmup():
+    assert stream.stall_limit(120.0, [0.3] * (stream.STALL_WARMUP - 1)) == 120.0
+
+
+def test_stall_limit_follows_a_fast_pace():
+    assert stream.stall_limit(120.0, [0.3] * 20) == stream.STALL_FLOOR      # 50 x 0.3 < floor
+
+
+def test_stall_limit_follows_a_slow_pace_up_to_the_cap():
+    assert stream.stall_limit(120.0, [1.0] * 10 + [2.0]) == 100.0
+    assert stream.stall_limit(120.0, [4.0] * 20) == 120.0
+
+
+def test_stall_limit_never_exceeds_a_small_cap():
+    assert stream.stall_limit(1.0, [0.01] * 20) == 1.0
+
+
+def test_rapido_replaces_vulkan_filters_with_cpu_ones(tmp_path, monkeypatch):
+    import dataclasses
+
+    from enhancer.grading import Grade, Share
+    from enhancer.grading.schema import Detail, NoiseReduction
+    detail = Detail(reduccion_ruido=NoiseReduction(luminancia=15, color=15, calidad="alta"),
+                    quitar_bandas=40)
+    grade = dataclasses.replace(Grade(name="t"), detalle=detail)
+    monkeypatch.setattr("enhancer.vulkan.available", lambda: True)
+    monkeypatch.setattr(stream.lut, "prepare", lambda *a, **k: None)
+    base = make_ctx(tmp_path, [])
+    ctx = dataclasses.replace(base, share=Share(grade, None, True, True))
+    graph = stream.graph_for(ctx)
+    assert graph is not None and not graph.needs_vulkan
+    assert "nlmeans=" in graph.chain and ":r=5" in graph.chain
+    assert "vulkan" not in graph.chain and "libplacebo" not in graph.chain
+    assert "deband=" in graph.chain

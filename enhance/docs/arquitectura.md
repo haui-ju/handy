@@ -35,7 +35,7 @@ Opciones de la v1:
 | `--preset` | `light`, `medium`, `strong` (intensidad del modo clean) | `medium` |
 | `--estabilizar` | `suave`, `normal`, `fuerte`, `tripode`; sin valor = `normal` (cualquier modo; `--stabilize` es su alias). `tripode` recorta mucho si hay paneos | apagado |
 | `--scale` | `2`, `3`, `4` (modo ai) | `2` |
-| `--model` | `rapido` (streaming OpenVINO, `enhancer/stream.py` y `ai_openvino.py`), `fast` (realesr-animevideov3 ncnn), `quality` (realesrgan-x4plus) | `rapido` |
+| `--model` | `rapido` (streaming OpenVINO, `enhancer/stream.py` y `ai_openvino.py`; un tramo que falla se reintenta una vez tras recompilar el modelo, y el vigilante de avance se adapta al ritmo medido, 30 a 120 s), `fast` (realesr-animevideov3 ncnn), `quality` (realesrgan-x4plus) | `rapido` |
 | `--ia-mezcla` | 0–100 (peso de la IA en `rapido`) | `50` |
 | `--ia-entrada` | 50–100 (% de la resolución de entrada que ve la IA en `rapido`; más = más detalle y más lento) | `60` |
 | `--fps` | entero, p. ej. `60` | sin cambio |
@@ -351,7 +351,8 @@ video.
   Comando típico: `[ffmpeg, *hw, "-i", src, *extra, "-vf", graph.chain, ...codificación...]`.
   `chain` es "" si no hay nada que aplicar; `extra_inputs` hoy siempre está vacío (el HaldCLUT se
   lee dentro de la cadena con `movie=`). Con `vulkan=False`, la calidad `alta` usa `nlmeans` y las
-  bandas usan `deband` en CPU. Sin `measured`, se omiten balance y niveles automáticos.
+  bandas usan `deband` en CPU (`research=` fija la ventana del `nlmeans`; el motor rápido siempre
+  usa `vulkan=False` y `r=5`: la iGPU es de OpenVINO y `nlmeans_vulkan` la colgaba). Sin `measured`, se omiten balance y niveles automáticos.
 - `analysis.py`: `Measured(gains, black, white)`; `measure(src, info, run, *, samples=5)` donde `run`
   es un `StageContext` (usa `ctx.run`) o cualquier `callable(cmd)` (vistas previas:
   `lambda cmd: tools.run(cmd, cancel=event)`); `measure_frames(paths)` mide imágenes ya extraídas.
