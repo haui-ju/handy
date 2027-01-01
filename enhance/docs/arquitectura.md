@@ -18,7 +18,8 @@ servicios en la nube y sin GPU NVIDIA:
 ## Uso
 
 ```bash
-./install.sh                                   # dependencias + binarios de IA en vendor/
+./install.sh                                   # en enhance/: dependencias + binarios en vendor/
+cd video                                       # el resto, desde enhance/video/
 python3 enhance.py doctor                      # revisa que todo esté listo
 python3 enhance.py <input> <output> [opciones]
 ```
@@ -44,37 +45,46 @@ Opciones de la v1:
 
 ## Estructura
 
+`enhance/` es un contenedor: cada herramienta vive en su carpeta y comparten `vendor/`, el
+instalador y el entorno de Python (workspace de uv con raíz en `enhance/`; un `.venv` y un
+`uv.lock`).
+
 ```
 enhance/
-├── enhance.py              # punto de entrada: solo llama a enhancer.cli.main()
-├── install.sh              # instala dependencias de sistema y descarga vendor/
-├── pyproject.toml          # config de pytest y ruff (no se empaqueta)
+├── install.sh              # único: ./install.sh [video] [--luts]
+├── pyproject.toml          # raíz del workspace de uv (members)
+├── uv.lock
 ├── README.md               # guía de uso en español
 ├── docs/arquitectura.md    # este documento
-├── enhancer/
-│   ├── __init__.py
-│   ├── cli.py              # argparse → Options; subcomando doctor; arranca runner
-│   ├── options.py          # dataclass Options (inmutable) + validación
-│   ├── discovery.py        # encuentra medios y arma Jobs con su ruta de salida
-│   ├── probe.py            # ffprobe → MediaInfo
-│   ├── tools.py            # localiza binarios y ejecuta procesos (cancelables)
-│   ├── state.py            # diario de avance para continuar tras Ctrl+C
-│   ├── runner.py           # recorre Jobs, arma la cadena de etapas, maneja errores
-│   ├── ui.py               # pantalla rich (progreso, activos, listos)
-│   ├── doctor.py           # chequeo de dependencias y GPU Vulkan
-│   ├── calibration.py      # ajuste de GPU y velocidades aprendidas (calibracion.json)
-│   ├── benchmark.py        # subcomando `benchmark`: mide tile/hilos y guarda la mejor config
-│   ├── encode.py           # argumentos comunes de encode final y mux de audio
-│   ├── frames.py           # extraer/reensamblar cuadros por tramos (chunks)
-│   ├── stabilize.py        # estabilización (libvidstab): fuerzas, análisis único, alineación por tramo
-│   └── stages/
-│       ├── __init__.py     # build_chain(options) -> list[Stage]
-│       ├── base.py         # Protocol Stage + tipos compartidos
-│       ├── clean.py        # etapa ffmpeg
-│       ├── upscale.py      # etapa Real-ESRGAN (video e imagen)
-│       └── interpolate.py  # etapa RIFE
-├── vendor/                 # ignorado por git: bin/ y models/ que baja install.sh
-└── tests/
+├── vendor/                 # ignorado por git; lo llena install.sh
+│   ├── video/              # bin/ y models/{realesrgan,rife,openvino}
+│   └── luts/               # películas (rawtherapee/), compartidas
+└── video/                  # herramienta de video; desde aquí `uv run enhance.py`
+    ├── enhance.py              # punto de entrada: solo llama a enhancer.cli.main()
+    ├── pyproject.toml          # config de pytest y ruff (no se empaqueta)
+    ├── enhancer/
+    │   ├── __init__.py
+    │   ├── cli.py              # argparse → Options; subcomando doctor; arranca runner
+    │   ├── options.py          # dataclass Options (inmutable) + validación
+    │   ├── discovery.py        # encuentra medios y arma Jobs con su ruta de salida
+    │   ├── probe.py            # ffprobe → MediaInfo
+    │   ├── tools.py            # localiza binarios y ejecuta procesos (cancelables)
+    │   ├── state.py            # diario de avance para continuar tras Ctrl+C
+    │   ├── runner.py           # recorre Jobs, arma la cadena de etapas, maneja errores
+    │   ├── ui.py               # pantalla rich (progreso, activos, listos)
+    │   ├── doctor.py           # chequeo de dependencias y GPU Vulkan
+    │   ├── calibration.py      # ajuste de GPU y velocidades aprendidas (calibracion.json)
+    │   ├── benchmark.py        # subcomando `benchmark`: mide tile/hilos y guarda la mejor config
+    │   ├── encode.py           # argumentos comunes de encode final y mux de audio
+    │   ├── frames.py           # extraer/reensamblar cuadros por tramos (chunks)
+    │   ├── stabilize.py        # estabilización (libvidstab): fuerzas, análisis único, alineación por tramo
+    │   └── stages/
+    │       ├── __init__.py     # build_chain(options) -> list[Stage]
+    │       ├── base.py         # Protocol Stage + tipos compartidos
+    │       ├── clean.py        # etapa ffmpeg
+    │       ├── upscale.py      # etapa Real-ESRGAN (video e imagen)
+    │       └── interpolate.py  # etapa RIFE
+    └── tests/
 ```
 
 ## Dueños por change
@@ -137,17 +147,17 @@ def probe(path: Path) -> MediaInfo   # lanza ProbeError si ffprobe no puede leer
 ### `tools.py`
 
 ```python
-VENDOR = Path(__file__).resolve().parent.parent / "vendor"
+VENDOR = Path(__file__).resolve().parents[2] / "vendor"   # enhance/vendor
 
 class ToolMissing(Exception): ...     # mensaje en español con cómo instalarlo
 class ToolFailed(Exception): ...      # incluye comando, código de salida y la cola de stderr
 class Cancelled(Exception): ...
 
 def find(name: str) -> Path
-    # Busca primero en vendor/bin/<name> y luego en PATH. Lanza ToolMissing.
+    # Busca primero en vendor/video/bin/<name> y luego en PATH. Lanza ToolMissing.
 
 def models_dir(tool: str) -> Path
-    # vendor/models/<tool>/ ; lanza ToolMissing si no existe.
+    # vendor/video/models/<tool>/ ; lanza ToolMissing si no existe.
 
 def run(cmd: Sequence[str | Path], *, cancel: threading.Event,
         on_line: Callable[[str], None] | None = None, cwd: Path | None = None) -> None

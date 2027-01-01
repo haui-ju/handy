@@ -2,6 +2,19 @@
 
 Mejora videos (y fotos, en modo `ai`) en tu máquina: sin nube y sin GPU NVIDIA. Ctrl+C guarda el avance; repetir el mismo comando continúa.
 
+## Estructura
+
+```
+enhance/
+├── video/      herramienta de video (enhance.py, enhancer/, filtros/, tools/html/, tests/)
+├── vendor/     video/ (binarios y modelos), luts/ (compartidos)
+├── install.sh  instalador único
+├── docs/, openspec/, lab/
+└── pyproject.toml, uv.lock   workspace de uv (un solo .venv)
+```
+
+**Los comandos `uv run ...` se ejecutan desde `enhance/video/`** (`cd enhance/video`); `install.sh`, desde `enhance/`. No uses `uv sync` a secas en `enhance/`: desinstala OpenVINO del entorno; usa `./install.sh`.
+
 ## Uso
 
 ```bash
@@ -55,7 +68,7 @@ Filtros (en el orden de la lista; el orden es por familia y de más suave a más
 | suave / estilizada | `mate-pastel`, `neon-noche` |
 | blanco y negro | `bn-clasico`, `bn-contraste`, `bn-dramatico` |
 
-`*` usa un LUT de película: necesita `./install.sh --luts` (sin él se avisa y los demás funcionan). Tus filtros propios son YAML en `filtros/` (formato en [filtros/README.md](filtros/README.md)).
+`*` usa un LUT de película: necesita `./install.sh --luts` (sin él se avisa y los demás funcionan). Tus filtros propios son YAML en `filtros/` (formato en [filtros/README.md](video/filtros/README.md)).
 
 Subcomandos:
 
@@ -86,12 +99,15 @@ Con `--filtro` sin valor se necesita una terminal interactiva: escribe el númer
 
 ## Instalar y levantar
 
+Desde `enhance/`:
+
 ```bash
 ./install.sh                 # dependencias, entorno .venv y binarios de IA en vendor/ (repetible)
+./install.sh video           # solo la herramienta de video
 ./install.sh --luts          # además los LUT de película (~400 MB, CC BY-SA 4.0)
 ./install.sh --no-ai         # sin binarios de IA
 ./install.sh --no-rife       # sin RIFE (~430 MB); Real-ESRGAN sí
-uv run enhance.py doctor     # revisa que todo esté listo (✓ / ✗ / !)
+cd video && uv run enhance.py doctor   # revisa que todo esté listo (✓ / ✗ / !)
 ```
 
 Requisitos: Linux, `uv`, ffmpeg y, para `ai`/`--fps`, una GPU con Vulkan (en Intel integrada basta `vulkan-intel`). En Arch, `install.sh` instala con `pacman` lo que falte. Las versiones de IA están fijadas y se verifican con SHA-256.
@@ -99,7 +115,7 @@ Requisitos: Linux, `uv`, ffmpeg y, para `ai`/`--fps`, una GPU con Vulkan (en Int
 Editor de filtros (deja la terminal abierta; Ctrl+C lo cierra; cada arranque usa un puerto nuevo, así que las pestañas viejas dan "Failed to fetch"):
 
 ```bash
-cd /home/fer/Docs/@fer/handy/enhance && uv run enhance.py editor /home/fer/Downloads/video_2026-12-29_21-19-00.mp4
+cd /home/fer/Docs/@fer/handy/enhance/video && uv run enhance.py editor /home/fer/Downloads/video_2026-12-29_21-19-00.mp4
 ```
 
 Benchmark (~5 min, sin usar la GPU en paralelo):
@@ -108,7 +124,7 @@ Benchmark (~5 min, sin usar la GPU en paralelo):
 uv run enhance.py benchmark video.mp4
 ```
 
-Tests:
+Tests (desde `enhance/video/`):
 
 ```bash
 uv run pytest -q        # videos sintéticos generados con ffmpeg
@@ -288,13 +304,14 @@ Reproducción de 5 s: tú eliges dónde empieza, no dónde termina. Si no quedan
  video de 11 s, cursor en 10 s:  quedan 1 s  →  se reproduce 6 → 11 (5 s) y el cursor pasa a 6
 ```
 
-El clip usa ~540 px y no lleva audio. Cambiar un control lo deja desactualizado; se regenera con ▶. Guardar valida con el mismo esquema y escribe `filtros/<nombre>.yaml` con comentarios de rango. Detalle en [tools/html/README.md](tools/html/README.md).
+El clip usa ~540 px y no lleva audio. Cambiar un control lo deja desactualizado; se regenera con ▶. Guardar valida con el mismo esquema y escribe `filtros/<nombre>.yaml` con comentarios de rango. Detalle en [tools/html/README.md](video/tools/html/README.md).
 
 ### Mapa del código
 
+Rutas relativas a `video/`; `install.sh` y `vendor/` están en `enhance/`.
+
 ```
 enhance.py                  punto de entrada → enhancer.cli.main()
-install.sh                  dependencias, .venv y vendor/ (binarios de IA con SHA-256)
 enhancer/
 ├── cli.py, options.py      argumentos → Options (inmutable, con huella)
 ├── discovery.py, probe.py  encuentra medios; ffprobe → MediaInfo
@@ -313,13 +330,12 @@ enhancer/
 ├── runlog.py, ui.py        --log y pantalla/resumen con rich
 └── doctor.py, vulkan.py    diagnóstico y GPU
 filtros/                    filtros YAML incluidos
-vendor/                     binarios y modelos (los baja install.sh)
 tools/html/                 interfaz del editor
 ```
 
 ## Más documentación
 
-- [filtros/README.md](filtros/README.md): formato y controles de los filtros.
-- [tools/html/README.md](tools/html/README.md): editor de filtros.
+- [filtros/README.md](video/filtros/README.md): formato y controles de los filtros.
+- [tools/html/README.md](video/tools/html/README.md): editor de filtros.
 - [docs/arquitectura.md](docs/arquitectura.md): contratos entre módulos.
 - [docs/investigacion-filtros.md](docs/investigacion-filtros.md): investigación detrás de los filtros.

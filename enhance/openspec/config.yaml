@@ -34,4 +34,4 @@ operations:
       - "Identificadores y docstrings en inglés; todo texto que ve el usuario (mensajes, README, ayuda del CLI) en español."
       - "Todo proceso externo (ffmpeg, ffprobe, realesrgan, rife) se lanza a través de enhancer/tools.py, nunca con subprocess directo."
       - "Los tests usan pytest y videos sintéticos generados con ffmpeg (testsrc/sine); los tests que necesitan GPU o binarios de vendor se saltan con pytest.mark.skipif si no están."
-      - "Verificar con `ruff check .` (si está instalado) y `python -m pytest -q` desde enhance/ antes de marcar una tarea."
+      - "Verificar con `ruff check .` (si está instalado) y `python -m pytest -q` desde enhance/video/ (y enhance/image/, enhance/shared/ cuando existan) antes de marcar una tarea."

@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # Instala las dependencias de enhance: paquetes de sistema, entorno de Python (uv)
-# y binarios de IA en vendor/.
+# y binarios de IA en vendor/. Objetivos: video, image (sin objetivo: los dos).
 # Es idempotente: repetirlo solo completa lo que falta.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 VENDOR="$ROOT/vendor"
+VIDEO_VENDOR="$VENDOR/video"   # binarios y modelos de la herramienta de video
 
 # --- Versiones fijadas (cambiar URL y hash juntos) ---------------------------
 ESRGAN_URL="https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesrgan-ncnn-vulkan-20220424-ubuntu.zip"
@@ -15,7 +16,7 @@ RIFE_SHA256="1e2c7ee7fa7daa326542d50622f0afedc80cf6f1858bda411d16385ffa5cdf68"
 RIFE_MODEL="rife-v4.6"
 OPENVINO_WEIGHTS_URL="https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesr-animevideov3.pth"
 OPENVINO_WEIGHTS_SHA256="b8a8376811077954d82ca3fcf476f1ac3da3e8a68a4f4d71363008000a18b75d"
-OPENVINO_DIR="$VENDOR/models/openvino"
+OPENVINO_DIR="$VIDEO_VENDOR/models/openvino"
 LUTS_URL="https://rawtherapee.com/shared/HaldCLUT.zip"
 LUTS_SHA256="0ffca81f30c72d7bbb85adab0ed98bbdeb0e1034cd6f5986f9f993bb66999dc2"
 LUTS_DIR="$VENDOR/luts/rawtherapee"
@@ -26,6 +27,8 @@ PACMAN_PACKAGES=(ffmpeg vulkan-intel vulkan-icd-loader vulkan-tools unzip curl u
 OPENVINO_PACKAGES=(intel-compute-runtime level-zero-loader)
 OPTIONAL_PACKAGES=(ruff shellcheck)
 
+WITH_VIDEO=0
+WITH_IMAGE=0
 WITH_AI=1
 WITH_RIFE=1
 WITH_LUTS=0
@@ -34,12 +37,16 @@ EXTRACTED=""
 
 usage() {
   cat <<'USAGE'
-Uso: ./install.sh [opciones]
+Uso: ./install.sh [video] [image] [opciones]
 
 Instala las dependencias de sistema (pacman en Arch), crea el entorno de
 Python con uv (uv sync --frozen, versiones de uv.lock; incluye OpenVINO y NNCF
-para el motor rápido) y descarga a vendor/ los binarios de Real-ESRGAN y RIFE y
-los pesos del motor rápido, verificando su SHA-256.
+para el motor rápido) y descarga a vendor/video/ los binarios de Real-ESRGAN y
+RIFE y los pesos del motor rápido, verificando su SHA-256.
+
+Objetivos (sin ninguno se instalan los dos):
+  video       herramienta de video (video/)
+  image       herramienta de imagen (todavía no hay nada que descargar)
 
 Opciones:
   --no-ai     no descarga nada a vendor/ (solo dependencias de sistema)
@@ -72,6 +79,8 @@ parse_args() {
   local arg
   for arg in "$@"; do
     case "$arg" in
+      video) WITH_VIDEO=1 ;;
+      image) WITH_IMAGE=1 ;;
       --no-ai) WITH_AI=0 ;;
       --no-rife) WITH_RIFE=0 ;;
       --luts) WITH_LUTS=1 ;;
@@ -79,6 +88,10 @@ parse_args() {
       *) printf 'Opción desconocida: %s\n\n' "$arg" >&2; usage >&2; exit 2 ;;
     esac
   done
+  if ((WITH_VIDEO == 0 && WITH_IMAGE == 0)); then
+    WITH_VIDEO=1
+    WITH_IMAGE=1
+  fi
 }
 
 # --- Dependencias de sistema -------------------------------------------------
@@ -159,13 +172,13 @@ fetch_and_extract() {
 }
 
 esrgan_installed() {
-  [[ -x "$VENDOR/bin/realesrgan-ncnn-vulkan" ]] &&
-    compgen -G "$VENDOR/models/realesrgan/*.param" >/dev/null
+  [[ -x "$VIDEO_VENDOR/bin/realesrgan-ncnn-vulkan" ]] &&
+    compgen -G "$VIDEO_VENDOR/models/realesrgan/*.param" >/dev/null
 }
 
 rife_installed() {
-  [[ -x "$VENDOR/bin/rife-ncnn-vulkan" ]] &&
-    [[ -d "$VENDOR/models/rife/$RIFE_MODEL" ]]
+  [[ -x "$VIDEO_VENDOR/bin/rife-ncnn-vulkan" ]] &&
+    [[ -d "$VIDEO_VENDOR/models/rife/$RIFE_MODEL" ]]
 }
 
 install_esrgan() {
@@ -176,10 +189,10 @@ install_esrgan() {
   fi
   fetch_and_extract esrgan "$ESRGAN_URL" "$ESRGAN_SHA256"
   out="$EXTRACTED"
-  mkdir -p "$VENDOR/bin" "$VENDOR/models"
-  rm -rf "$VENDOR/models/realesrgan"
-  mv "$out/models" "$VENDOR/models/realesrgan"
-  install -m 755 "$out/realesrgan-ncnn-vulkan" "$VENDOR/bin/realesrgan-ncnn-vulkan"
+  mkdir -p "$VIDEO_VENDOR/bin" "$VIDEO_VENDOR/models"
+  rm -rf "$VIDEO_VENDOR/models/realesrgan"
+  mv "$out/models" "$VIDEO_VENDOR/models/realesrgan"
+  install -m 755 "$out/realesrgan-ncnn-vulkan" "$VIDEO_VENDOR/bin/realesrgan-ncnn-vulkan"
   log "Real-ESRGAN: instalado."
 }
 
@@ -196,10 +209,10 @@ install_rife() {
   fetch_and_extract rife "$RIFE_URL" "$RIFE_SHA256"
   out="$EXTRACTED"
   root="$(find "$out" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
-  mkdir -p "$VENDOR/bin" "$VENDOR/models/rife"
-  rm -rf "${VENDOR:?}/models/rife/$RIFE_MODEL"
-  mv "$root/$RIFE_MODEL" "$VENDOR/models/rife/$RIFE_MODEL"
-  install -m 755 "$root/rife-ncnn-vulkan" "$VENDOR/bin/rife-ncnn-vulkan"
+  mkdir -p "$VIDEO_VENDOR/bin" "$VIDEO_VENDOR/models/rife"
+  rm -rf "${VIDEO_VENDOR:?}/models/rife/$RIFE_MODEL"
+  mv "$root/$RIFE_MODEL" "$VIDEO_VENDOR/models/rife/$RIFE_MODEL"
+  install -m 755 "$root/rife-ncnn-vulkan" "$VIDEO_VENDOR/bin/rife-ncnn-vulkan"
   log "RIFE: instalado ($RIFE_MODEL)."
 }
 
@@ -315,14 +328,14 @@ setup_python_env() {
   command -v uv >/dev/null 2>&1 ||
     die "uv no está instalado. En Arch: sudo pacman -S --needed uv. En otras distribuciones: https://docs.astral.sh/uv/getting-started/installation/"
   log "Creando el entorno de Python con uv..."
-  (cd "$ROOT" && uv sync --frozen --group openvino) ||
+  (cd "$ROOT" && uv sync --frozen --all-packages --group openvino) ||
     die "uv sync falló. Si uv.lock está desactualizado, ejecuta: uv lock"
 }
 
 run_doctor() {
-  if [[ -f "$ROOT/enhance.py" ]] && command -v uv >/dev/null 2>&1; then
+  if [[ -f "$ROOT/video/enhance.py" ]] && command -v uv >/dev/null 2>&1; then
     log ""
-    (cd "$ROOT" && uv run enhance.py doctor) || true
+    (cd "$ROOT/video" && uv run enhance.py doctor) || true
   fi
 }
 
@@ -330,10 +343,11 @@ main() {
   parse_args "$@"
   install_system_packages
   setup_python_env
-  install_ai_binaries
+  if ((WITH_VIDEO)); then install_ai_binaries; fi
+  if ((WITH_IMAGE)); then log "Imagen: todavía no hay nada que instalar."; fi
   install_luts
   report_missing_after_skip
-  run_doctor
+  if ((WITH_VIDEO)); then run_doctor; fi
 }
 
 main "$@"
