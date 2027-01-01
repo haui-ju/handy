@@ -15,6 +15,7 @@ from enhance_shared.grading import (
     lut,
     measure,
     needs_measure,
+    protect,
 )
 from enhance_shared.probe import MediaInfo
 from enhancer import encode
@@ -88,6 +89,11 @@ class FilterStage:
             raise
 
 
+def measures(grade: Grade, options: Options) -> bool:
+    """Whether the original is measured: automatic color, or the clipping check."""
+    return needs_measure(grade) or options.protect
+
+
 def measure_original(src: Path, info: MediaInfo, grade: Grade,
                      ctx: StageContext) -> Measured | None:
     """Measure the automatic corrections once (None when the grade needs none)."""
@@ -96,16 +102,19 @@ def measure_original(src: Path, info: MediaInfo, grade: Grade,
     return measure(src, info, ctx)
 
 
-def _measured(src: Path, info: MediaInfo, grade: Grade, ctx: StageContext) -> Measured | None:
-    """Measured values; the runner already measured the ORIGINAL file (`ctx.share`)."""
+def _prepared(src: Path, info: MediaInfo, grade: Grade,
+              ctx: StageContext) -> tuple[Grade, Measured | None]:
+    """Grade to render and measured values; the runner already measured the ORIGINAL file and
+    protected the grade (`ctx.share`)."""
     if ctx.share is not None:
-        return ctx.share.measured
-    if not needs_measure(grade):
-        return None
+        return ctx.share.grade, ctx.share.measured
+    if not measures(grade, ctx.options):
+        return grade, None
     ctx.report(Progress(STEP_MEASURE, 0.0))
     measured = measure(src, info, ctx)
+    result = protect(grade, measured, enabled=ctx.options.protect, run=ctx.run, debug=ctx.debug)
     ctx.report(Progress(STEP_MEASURE, MEASURE_SHARE))
-    return measured
+    return result.grade, measured
 
 
 def _command(src: Path, graph: Graph, inputs_after: list[str | Path],
@@ -126,11 +135,13 @@ def _command(src: Path, graph: Graph, inputs_after: list[str | Path],
 
 def _apply_video(src: Path, dst: Path, info: MediaInfo, grade: Grade,
                  ctx: StageContext) -> None:
-    measured = _measured(src, info, grade, ctx)
+    grade, measured = _prepared(src, info, grade, ctx)
     start = MEASURE_SHARE if measured is not None else 0.0
     ctx.workdir.mkdir(parents=True, exist_ok=True)
-    baked = lut.prepare(grade, measured, "all", ctx.workdir, ctx.run)
-    graph = build_graph(grade, measured, vulkan=vulkan.available(), baked=baked)
+    baked = lut.prepare(grade, measured, "all", ctx.workdir, ctx.run,
+                        protect=ctx.options.protect)
+    graph = build_graph(grade, measured, vulkan=vulkan.available(), baked=baked,
+                        protect=ctx.options.protect)
     tail: list[str | Path] = [*encode.audio_args(info),
                               "-progress", "pipe:1", "-nostats", dst.resolve()]
     ctx.report(Progress(STEP_APPLY, start, unit=SECONDS, done=0.0, total=info.duration or 0.0))
@@ -141,8 +152,9 @@ def _apply_video(src: Path, dst: Path, info: MediaInfo, grade: Grade,
 
 def _apply_photo(src: Path, dst: Path, info: MediaInfo, grade: Grade,
                  ctx: StageContext) -> None:
-    measured = _measured(src, info, grade, ctx)
-    graph = build_graph(for_still(grade), measured, vulkan=vulkan.available())
+    grade, measured = _prepared(src, info, grade, ctx)
+    graph = build_graph(for_still(grade), measured, vulkan=vulkan.available(),
+                        protect=ctx.options.protect)
     ctx.workdir.mkdir(parents=True, exist_ok=True)
     ctx.report(Progress(STEP_APPLY, MEASURE_SHARE if measured is not None else 0.0))
     cmd = _command(src, graph, [], ["-frames:v", "1", "-pix_fmt", "rgb24", dst.resolve()])

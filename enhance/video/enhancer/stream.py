@@ -680,7 +680,8 @@ def graph_for(ctx: StageContext) -> Graph | None:
 
     started = time.monotonic()
     try:
-        baked = lut.prepare(share.grade, share.measured, share_scope(share), ctx.workdir, run)
+        baked = lut.prepare(share.grade, share.measured, share_scope(share), ctx.workdir, run,
+                            protect=share.protect)
     except tools.Cancelled:
         raise
     except Exception:  # noqa: BLE001 - the live chain gives the same picture, only slower

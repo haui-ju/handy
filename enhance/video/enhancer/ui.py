@@ -547,7 +547,8 @@ class LiveScreen:
 def render_plan(console: Console, rows: list[tuple[PlanItem, tuple[int, int] | None]]) -> None:
     """Dry-run table: file, resolution before -> after, estimated time or skip reason."""
     if not rows:
-        console.print("No hay nada que procesar: la entrada no contiene fotos ni videos.")
+        console.print("No hay nada que procesar: no hay videos en la entrada "
+                      "(las subcarpetas se ignoran).")
         return
     table = Table(title="Plan (--dry-run: no se escribe nada)", title_justify="left")
     table.add_column("Archivo", overflow="fold")

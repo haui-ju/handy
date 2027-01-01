@@ -17,9 +17,11 @@ class FakeStage:
 
     def __init__(self, name: str = "fake", *, skip_images: bool = False,
                  fail_on: tuple[str, ...] = (), cancel_on: tuple[str, ...] = (),
+                 skip_narrow: bool = False,
                  weight: Callable[[MediaInfo], float] | None = None) -> None:
         self.name = name
         self.skip_images = skip_images
+        self.skip_narrow = skip_narrow
         self.fail_on = fail_on
         self.cancel_on = cancel_on
         self._weight = weight or (lambda info: info.duration or 1.0)
@@ -29,6 +31,8 @@ class FakeStage:
     def skip_reason(self, info: MediaInfo, options: Options) -> str | None:
         if self.skip_images and info.kind == "image":
             return "las fotos solo se mejoran con --mode ai"
+        if self.skip_narrow and info.width < 100:
+            return "demasiado angosto"
         return None
 
     def output_suffix(self, info: MediaInfo) -> str:

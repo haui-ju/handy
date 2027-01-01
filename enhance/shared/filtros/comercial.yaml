@@ -16,29 +16,29 @@ correccion:
   niveles_auto: true              # true/false: negros y blancos limpios, mide una vez (no parpadea)
   antiparpadeo: false             # true/false: estabiliza el parpadeo de luces fluorescentes (solo video)
   quitar_bloques: false           # false | "suave" | "fuerte": suaviza los cuadritos de WhatsApp/Telegram
-  tinte_sombras: 6                # -100..100  frío (-) o cálido (+) solo en las sombras
+  tinte_sombras: 5                # -100..100  frío (-) o cálido (+) solo en las sombras
   tinte_luces: 0                  # -100..100  frío (-) o cálido (+) solo en las luces
 
 # 2. BASICO: panel Básico de Lightroom, de -100 a 100 (exposición en EV)
 basico:
   exposicion: 0.12                # -3..3 EV  luz global: + más claro, - más oscuro
-  contraste: 26                   # -100..100  + separa claros y oscuros, - aplana
+  contraste: 22                   # -100..100  + separa claros y oscuros, - aplana
   iluminaciones: -45              # -100..100  - recupera zonas quemadas, + las aviva
-  sombras: 28                     # -100..100  + abre las zonas oscuras, - las cierra
+  sombras: 34                     # -100..100  + abre las zonas oscuras, - las cierra
   blancos: 20                     # -100..100  + blancos más brillantes, - más suaves
-  negros: -14                     # -100..100  + levanta el negro (mate), - negros más profundos
+  negros: -11.2                     # -100..100  + levanta el negro (mate), - negros más profundos
   temperatura: -4                 # -100..100  - más frío (azul), + más cálido (amarillo)
   matiz: 0                        # -100..100  - verdoso, + magenta/morado
-  textura: 16                     # -100..100  [aproximado] detalle fino (poros, tela): + realza, - suaviza
-  claridad: 20                    # -100..100  contraste de medios tonos: + más "cuerpo", - más suave
-  neblina: 12                     # -100..100  [aproximado] + quita la bruma, - agrega bruma
+  textura: 13                     # -100..100  [aproximado] detalle fino (poros, tela): + realza, - suaviza
+  claridad: 16                    # -100..100  contraste de medios tonos: + más "cuerpo", - más suave
+  neblina: 8                      # -100..100  [aproximado] + quita la bruma, - agrega bruma
   intensidad: 40                  # -100..100  satura solo los colores apagados (protege la piel)
   saturacion: 12                  # -100..100  satura todo por igual (-100 = blanco y negro)
 
 # 3. CURVA: curva de tonos por puntos "entrada/salida" entre 0 y 1, separados por espacios
 #    Ejemplo: "0/0.03 0.25/0.22 0.75/0.78 1/0.97" = curva fílmica suave. Vacío = sin curva.
 curva:
-  maestra: "0/0 0.25/0.22 0.75/0.8 1/1"  # luminosidad de toda la imagen
+  maestra: "0/0 0.25/0.229 0.75/0.8 1/1"  # luminosidad de toda la imagen
   rojo: ""                        # solo el canal rojo
   verde: ""                       # solo el canal verde
   azul: ""                        # solo el canal azul

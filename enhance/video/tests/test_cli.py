@@ -191,18 +191,29 @@ def test_help_is_in_spanish(capsys):
 def test_end_to_end_with_registered_fake_stage(monkeypatch, tmp_path, video_progressive,
                                                image_png):
     """Full CLI path: build_chain -> runner -> outputs; second run reprocesses nothing."""
-    stage = FakeStage("clean", skip_images=True)
+    stage = FakeStage("clean")
     monkeypatch.setattr("enhancer.runner.build_chain", lambda options: [stage])
     src = tmp_path / "in"
     (src / "sub").mkdir(parents=True)
     shutil.copyfile(video_progressive, src / "sub" / "clip.mp4")
+    shutil.copyfile(video_progressive, src / "top.mp4")
     shutil.copyfile(image_png, src / "foto.png")
     args = [str(src), str(tmp_path / "out")]
     assert cli.main(args) == 0
-    assert (tmp_path / "out/enhanced/sub/clip.mp4").exists()
+    assert (tmp_path / "out/enhanced/top.mp4").exists()
+    assert not (tmp_path / "out/enhanced/sub").exists()
     assert not (tmp_path / "out/enhanced/foto.png").exists()
     assert cli.main(args) == 0
-    assert stage.processed == ["clip.mp4"]
+    assert stage.processed == ["top.mp4"]
+
+
+@pytest.mark.parametrize("name", ["foto.jpg", "FOTO.HEIC"])
+def test_image_input_is_rejected_pointing_to_the_image_tool(tmp_path, capsys, name):
+    (tmp_path / name).write_bytes(b"x")
+    assert cli.main([str(tmp_path / name), str(tmp_path / "out")]) == cli.EXIT_USAGE
+    out = capsys.readouterr().out
+    assert "imagen" in out and "image/enhance.py" in out.replace("\n", "")
+    assert not (tmp_path / "out").exists()
 
 
 def test_enhance_script_runs_as_a_program(tmp_path):
@@ -251,6 +262,7 @@ def test_bare_filtro_without_a_terminal_exits_2(captured, inp, tmp_path, capsys,
 
 def test_bare_filtro_previews_then_asks_before_processing(monkeypatch, inp, tmp_path):
     order: list[str] = []
+    (inp / "clip.mp4").write_bytes(b"x")
     monkeypatch.setattr(sys, "stdin", types.SimpleNamespace(isatty=lambda: True))
     monkeypatch.setattr(cli.preview, "generate",
                         lambda *a, **k: order.append("previews") or tmp_path / "filtros")
@@ -267,6 +279,15 @@ def test_bare_filtro_previews_then_asks_before_processing(monkeypatch, inp, tmp_
     assert cli.main([str(inp), str(tmp_path / "o"), "--filtro"]) == 0
     assert order == ["previews", "ask", "run"]
     assert seen[0].filter_name == "cine"
+
+
+def test_bare_filtro_without_videos_exits_2_before_previews(captured, inp, tmp_path, capsys,
+                                                           monkeypatch):
+    (inp / "foto.jpg").write_bytes(b"x")
+    monkeypatch.setattr(sys, "stdin", types.SimpleNamespace(isatty=lambda: True))
+    assert cli.main([str(inp), str(tmp_path / "o"), "--filtro"]) == 2
+    assert "no hay videos" in capsys.readouterr().out
+    assert captured == []
 
 
 def test_help_describes_filtro_and_lists_filters(capsys):

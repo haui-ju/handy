@@ -27,7 +27,8 @@ block in 16 bit (`gbrp16le`: colorlevels is broken in 10 bit): 3 measured white 
 measured levels, zone tint; 4 exposure, temperature, tint, tone curve, haze,
 contrast/saturation, vibrance,
 user curve; 5 HSL;
-6 color grade; 7 LUT; 8 texture, clarity; 9 cas; 10 deband; 11 vignette; 12 black and white;
+6 color grade; 7 LUT and the protection shoulder/toe;
+8 texture, clarity; 9 cas; 10 deband; 11 vignette; 12 black and white;
 back to `yuv420p10le`; 13 luma-only grain. If `measured` is None the automatic corrections are
 skipped. For a single image (previews, photos) pass `for_still(grade)`: `antiparpadeo`
 (deflicker) blanks a lone frame.
@@ -83,12 +84,19 @@ def _look(grade: Grade) -> list[str]:
     b = grade.basico
     return [
         mapping.exposure(b), mapping.temperature(b), mapping.tint(b), mapping.basic_curve(b),
-        mapping.haze_levels(b), mapping.eq(b), mapping.vibrance(b),
+        mapping.haze_levels(b), mapping.contrast_curve(b), mapping.eq(b),
+        mapping.vibrance(b),
         mapping.user_curve(grade.curva),
         *mapping.color_mix(grade.mezcla_colores),
         mapping.color_grade(grade.gradacion_color),
         mapping.lut(grade.lut),
     ]
+
+
+def _protection(grade: Grade, measured: Measured | None, protect: bool) -> list[str]:
+    """Shoulder and toe, only for a grade that changes colour (never for `normal`)."""
+    changes = protect and any([*_fixes(grade, measured), *_look(grade)])
+    return [mapping.shoulder_toe()] if changes else []
 
 
 def _finish(grade: Grade, vulkan: bool) -> tuple[list[str], bool]:
@@ -100,12 +108,15 @@ def _finish(grade: Grade, vulkan: bool) -> tuple[list[str], bool]:
     return parts, used
 
 
-def point_ops(grade: Grade, measured: Measured | None, scope: str) -> list[str]:
+def point_ops(grade: Grade, measured: Measured | None, scope: str, *,
+              protect: bool = True) -> list[str]:
     """The point-wise color operations (each maps a pixel color independently of its neighbours,
     its position and the frame number) of `scope`: "pre" (technical fixes), "post" (the look) or
-    "all". They are contiguous in the graph, so a LUT baked from them keeps the order."""
+    "all". They are contiguous in the graph, so a LUT baked from them keeps the order.
+    With `protect`, the look ends in the highlight shoulder and shadow toe."""
     fixes = [part for part in _fixes(grade, measured) if part]
     look = [part for part in _look(grade) if part]
+    look += _protection(grade, measured, protect)
     return {"pre": fixes, "post": look, "all": [*fixes, *look]}[scope]
 
 
@@ -131,12 +142,13 @@ def _compose(prepare: list[str], body: list[str], grain: str) -> str:
 
 
 def build_graph(grade: Grade, measured: Measured | None, *, vulkan: bool,
-                baked: Path | None = None, research: int = mapping.NLMEANS_RESEARCH) -> Graph:
+                baked: Path | None = None, research: int = mapping.NLMEANS_RESEARCH,
+                protect: bool = True) -> Graph:
     """Translate `grade` into a filtergraph. `vulkan=False` falls back to CPU nlmeans/deband.
     `baked` is a HaldCLUT of `point_ops(..., "all")` (see `lut.py`) that replaces them."""
     prepare, gpu_denoise = _prepare(grade, vulkan, research)
     finish, gpu_deband = _finish(grade, vulkan)
-    color = [lut_step(baked)] if baked else [*_fixes(grade, measured), *_look(grade)]
+    color = [lut_step(baked)] if baked else point_ops(grade, measured, "all", protect=protect)
     body = [*color, *finish]
     chain = _compose(prepare, body, mapping.grain(grade.efectos))
     return Graph(chain, (), gpu_denoise or gpu_deband)
@@ -155,11 +167,11 @@ def build_pre(grade: Grade, measured: Measured | None, *, vulkan: bool,
 
 
 def build_post(grade: Grade, measured: Measured | None, *, vulkan: bool,
-               baked: Path | None = None) -> Graph:
+               baked: Path | None = None, protect: bool = True) -> Graph:
     """The look, applied while assembling a chunk: everything `build_pre` does not cover.
     `build_pre` + `build_post` do the same work as `build_graph`, without repeating a step."""
     finish, gpu = _finish(grade, vulkan)
-    look = [lut_step(baked)] if baked else _look(grade)
+    look = [lut_step(baked)] if baked else point_ops(grade, measured, "post", protect=protect)
     chain = _compose([], [*look, *finish], mapping.grain(grade.efectos))
     return Graph(chain, (), gpu)
 
@@ -172,6 +184,7 @@ class Share:
     measured: Measured | None
     pre: bool
     post: bool
+    protect: bool = True    # highlight shoulder and shadow toe (off with --sin-proteccion)
 
     def whole(self) -> bool:
         return self.pre and self.post
@@ -188,11 +201,12 @@ def build_share(share: Share, *, vulkan: bool, baked: Path | None = None,
     `baked` is the LUT of `share_scope(share)`."""
     if share.whole():
         return build_graph(share.grade, share.measured, vulkan=vulkan, baked=baked,
-                           research=research)
+                           research=research, protect=share.protect)
     if share.pre:
         return build_pre(share.grade, share.measured, vulkan=vulkan, baked=baked,
                          research=research)
-    return build_post(share.grade, share.measured, vulkan=vulkan, baked=baked)
+    return build_post(share.grade, share.measured, vulkan=vulkan, baked=baked,
+                      protect=share.protect)
 
 
 def ffmpeg_args(graph: Graph) -> tuple[list[str], list[str]]:

@@ -17,7 +17,7 @@ from rich.console import Console
 
 from enhance_shared import hang, tools
 from enhance_shared.debug import Debug, NullDebug
-from enhance_shared.grading import Measured, Share, measure
+from enhance_shared.grading import Grade, Measured, Share, measure, protect
 from enhance_shared.probe import MediaInfo, ProbeError, probe
 from enhancer import (
     calibration,
@@ -224,13 +224,13 @@ def _expected_steps(item: PlanItem, names: set[str], options: Options) -> tuple[
 
 def _filter_steps(options: Options) -> list[str]:
     grade = options.filter_grade
-    measuring = grade is not None and filter_stage.needs_measure(grade)
+    measuring = grade is not None and filter_stage.measures(grade, options)
     return ([filter_stage.STEP_MEASURE] if measuring else []) + [filter_stage.STEP_APPLY]
 
 
 def _measure_steps(options: Options) -> list[str]:
     grade = options.filter_grade
-    measuring = grade is not None and filter_stage.needs_measure(grade)
+    measuring = grade is not None and filter_stage.measures(grade, options)
     return [filter_stage.STEP_MEASURE] if measuring else []
 
 
@@ -268,7 +268,8 @@ def run_batch(
         _print_calibration_note(console, items, options)
         return Summary(done=0, skipped=0, failed=0, cancelled=False, elapsed=0.0, log_path=None)
     if not items:
-        console.print("No hay nada que procesar: la entrada no contiene fotos ni videos.")
+        console.print("No hay nada que procesar: no hay videos en la entrada "
+                      "(las subcarpetas se ignoran).")
         return Summary(0, 0, 0, False, 0.0, None)
     cancel = cancel or threading.Event()
     journal = Journal(output_root, options.fingerprint())
@@ -556,7 +557,8 @@ class _Batch:
         job, current, info = item.job, item.job.src, item.info
         assert info is not None
         last = len(item.stages) - 1
-        measured = self._measure_once(item, log) if item.roles else None
+        grade, measured = (self._measure_once(item, log) if item.roles
+                           else (self.options.filter_grade, None))
         for index, stage in enumerate(item.stages):
             target = (_part_path(job.dst) if index == last
                       else self._intermediate(job, index, stage, info))
@@ -564,7 +566,7 @@ class _Batch:
             trace: Trace = log if log is not None else NullTrace()
             ctx = StageContext(self.options, self.journal.workdir(job.rel, stage.name),
                                self.cancel, self._reporter(item, log), trace,
-                               self._share(item, stage, measured),
+                               self._share(item, stage, grade, measured),
                                skip_stabilize=index > 0 or stage.name not in ABSORBERS,
                                debug=self.debug, prefetch=self.prefetch)
             stage.run(current, target, info, ctx)
@@ -577,27 +579,31 @@ class _Batch:
         self.journal.mark(job.rel, "done")
         self.journal.clear_work(job.rel)
 
-    def _measure_once(self, item: PlanItem, log: RunLog | None) -> Measured | None:
-        """Measure the automatic color on the ORIGINAL file, once, for every stage."""
+    def _measure_once(self, item: PlanItem,
+                      log: RunLog | None) -> tuple[Grade, Measured | None]:
+        """Measure the ORIGINAL file once, for every stage: the automatic color and the
+        clipping check, which may return the filter with its light controls reduced."""
         grade = self.options.filter_grade
         assert grade is not None and item.info is not None
-        if not filter_stage.needs_measure(grade):
-            return None
+        if not filter_stage.measures(grade, self.options):
+            return grade, None
         report = self._reporter(item, log)
         report(Progress(filter_stage.STEP_MEASURE, 0.0))
         trace: Trace = log if log is not None else NullTrace()
         ctx = StageContext(self.options, self.journal.workdir(item.job.rel, "chain"),
                            self.cancel, report, trace, debug=self.debug)
         measured = measure(item.job.src, item.info, ctx)
+        result = protect(grade, measured, enabled=self.options.protect, run=ctx.run,
+                         debug=self.debug)
         report(Progress(filter_stage.STEP_MEASURE, 0.0))
-        return measured
+        return result.grade, measured
 
-    def _share(self, item: PlanItem, stage: Stage, measured: Measured | None) -> Share | None:
+    def _share(self, item: PlanItem, stage: Stage, grade: Grade | None,
+               measured: Measured | None) -> Share | None:
         roles = item.roles.get(stage.name)
-        grade = self.options.filter_grade
         if roles is None or grade is None:
             return None
-        return Share(grade, measured, *roles)
+        return Share(grade, measured, *roles, protect=self.options.protect)
 
     def _intermediate(self, job: Job, index: int, stage: Stage, info: MediaInfo) -> Path:
         return self.journal.workdir(job.rel, "chain") / f"inter_{index}{stage.output_suffix(info)}"

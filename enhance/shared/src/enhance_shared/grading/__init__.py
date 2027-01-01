@@ -13,6 +13,7 @@ from enhance_shared.grading.graph import (
     point_ops,
     share_scope,
 )
+from enhance_shared.grading.protection import Clipping, Protection, protect
 from enhance_shared.grading.schema import (
     DEFAULT_LUT_DIRS,
     FILTERS_DIR,
@@ -29,4 +30,5 @@ __all__ = [
     "Share", "build_graph", "build_post", "build_pre", "build_share", "ffmpeg_args", "for_still",
     "point_ops", "share_scope",
     "fingerprint", "is_identity", "load_filters", "measure", "measure_frames", "needs_measure",
+    "Clipping", "Protection", "protect",
 ]

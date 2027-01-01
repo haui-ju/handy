@@ -1,11 +1,12 @@
-"""Finds media files under the input and maps each one to its mirrored output path."""
+"""Finds the videos of the input and maps each one to its output path."""
 from __future__ import annotations
 
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
-from enhance_shared.media import Kind, list_media
+from enhance_shared.formats import VIDEO_FORMATS
+from enhance_shared.media import Kind, list_files
 from enhance_shared.probe import MediaInfo
 from enhancer.stages.base import Stage
 
@@ -15,32 +16,23 @@ OUTPUT_DIRNAME = "enhanced"
 @dataclass(frozen=True)
 class Job:
     src: Path
-    rel: str                       # posix path relative to the input root; the journal key
+    rel: str                       # file name; the journal key
     dst: Path                      # final output path under <output>/enhanced/
     kind: Kind
 
 
 def discover(input_path: Path, output_root: Path, chain: list[Stage]) -> list[Job]:
-    """List the media under `input_path` in a stable order with their output paths."""
-    base = input_path.resolve()
-    base = base.parent if base.is_file() else base
-    found = list_media(input_path, output_root)
-    entries = [(p, p.relative_to(base), kind) for p, kind in found]
-    clashes = Counter(_target_key(rel) for _, rel, _ in entries)
+    """The video given, or the first-level videos of a folder, with their output paths."""
+    found = list_files(input_path, VIDEO_FORMATS, output_root)
+    clashes = Counter(p.stem.lower() for p in found)
     enhanced = output_root.resolve() / OUTPUT_DIRNAME
-    return [_job(p, rel, kind, enhanced, chain, clashes[_target_key(rel)] > 1)
-            for p, rel, kind in entries]
+    return [_job(p, enhanced, chain, clashes[p.stem.lower()] > 1) for p in found]
 
 
-def _target_key(rel: Path) -> tuple[Path, str]:
-    return rel.parent, rel.stem.lower()
-
-
-def _job(src: Path, rel: Path, kind: Kind, enhanced: Path, chain: list[Stage],
-         clash: bool) -> Job:
-    name = rel.name if clash else rel.stem
-    dst = enhanced / rel.parent / f"{name}{_output_suffix(kind, chain)}"
-    return Job(src=src, rel=rel.as_posix(), dst=dst, kind=kind)
+def _job(src: Path, enhanced: Path, chain: list[Stage], clash: bool) -> Job:
+    name = src.name if clash else src.stem
+    dst = enhanced / f"{name}{_output_suffix('video', chain)}"
+    return Job(src=src, rel=src.name, dst=dst, kind="video")
 
 
 def _output_suffix(kind: Kind, chain: list[Stage]) -> str:

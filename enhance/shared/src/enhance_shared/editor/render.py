@@ -17,6 +17,7 @@ from enhance_shared.grading import (
     ffmpeg_args,
     for_still,
     measure_frames,
+    protect,
 )
 from enhance_shared.probe import MediaInfo, probe
 
@@ -128,6 +129,7 @@ class Workspace:
         if frame is None:
             raise ValueError("primero carga una imagen o un video.")
         start = time.monotonic()
+        grade = protect(grade, measured).grade
         graph = build_graph(for_still(grade), measured, vulkan=vulkan.available())
         hardware, extra = ffmpeg_args(graph)
         chain = ["-vf", graph.chain] if graph.chain else []
@@ -159,6 +161,7 @@ class Workspace:
             if hit is not None:
                 self._thumbs.move_to_end(key)
                 return hit, True
+        grade = protect(grade, measured).grade
         graph = build_graph(for_still(grade), measured, vulkan=False)
         _, extra = ffmpeg_args(graph)
         chain = ",".join([f"scale=-2:{size}:flags=area", *([graph.chain] if graph.chain else [])])
@@ -198,7 +201,8 @@ class Workspace:
         hardware: list[str] = []
         chain = [scale]
         if grade is not None:
-            graph = build_graph(grade, measured, vulkan=vulkan.available())
+            graph = build_graph(protect(grade, measured).grade, measured,
+                                vulkan=vulkan.available())
             hardware, _ = ffmpeg_args(graph)
             if graph.chain:
                 chain.append(graph.chain)

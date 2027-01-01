@@ -137,7 +137,8 @@ def _full_chain(info: MediaInfo, ctx: StageContext, trf: str | None,
     if ctx.share is None:
         return chain, []
     share = ctx.share
-    baked = lut.prepare(share.grade, share.measured, share_scope(share), ctx.workdir, ctx.run)
+    baked = lut.prepare(share.grade, share.measured, share_scope(share), ctx.workdir, ctx.run,
+                        protect=share.protect)
     graph = build_share(share, vulkan=vulkan.available(), baked=baked)
     joined = ",".join(part for part in (chain, graph.chain) if part)
     return joined, ffmpeg_args(graph)[0]

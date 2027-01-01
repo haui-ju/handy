@@ -44,7 +44,7 @@ def test_order_of_stages() -> None:
         efectos=Effects(vineta=-10, granulado=5))
     chain = build_graph(grade, MEASURED, vulkan=False).chain
     order = ["deflicker", "hqdn3d", "format=gbrp16le", "colorchannelmixer", "colorlevels",
-             "exposure", "eq=", "unsharp", "vignette", "format=yuv420p10le", "noise="]
+             "exposure", "curves=", "unsharp", "vignette", "format=yuv420p10le", "noise="]
     positions = [chain.index(token) for token in order]
     assert positions == sorted(positions)
 
@@ -157,7 +157,7 @@ def test_pre_and_post_split_the_work_without_repeating() -> None:
     post = build_post(grade, MEASURED, vulkan=False).chain
     for token in ("deflicker", "hqdn3d", "colorchannelmixer", "colorlevels"):
         assert token in pre and token not in post
-    for token in ("exposure", "eq=", "unsharp", "vignette", "noise="):
+    for token in ("exposure", "curves=", "unsharp", "vignette", "noise="):
         assert token in post and token not in pre
     assert pre.endswith("format=rgb24") and post.startswith("format=gbrp16le")
     assert post.endswith("noise=" + post.split("noise=")[1])
@@ -168,7 +168,7 @@ def test_pre_is_empty_without_corrections_and_post_without_look() -> None:
     assert build_pre(Grade(name="x", basico=Basic(exposicion=0.3)), MEASURED,
                      vulkan=False).chain == ""
     only_fix = Grade(name="x", correccion=Correction(balance_blancos_auto=True))
-    assert build_post(only_fix, MEASURED, vulkan=False).chain == ""
+    assert build_post(only_fix, MEASURED, vulkan=False, protect=False).chain == ""
     assert build_pre(only_fix, MEASURED, vulkan=False).chain != ""
 
 

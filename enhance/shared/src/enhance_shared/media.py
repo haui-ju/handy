@@ -35,14 +35,6 @@ def list_files(input_path: Path, formats: Container[str],
 
 
 def list_media(input_path: Path, output_root: Path) -> list[tuple[Path, Kind]]:
-    """The media file itself, or every one under the folder (hidden entries and anything inside
-    `output_root` are left out), sorted by path, as (path, kind)."""
-    input_path = input_path.resolve()
-    if input_path.is_file():
-        found = [input_path]
-    else:
-        excluded = output_root.resolve()
-        found = [p for p in input_path.rglob("*")
-                 if p.is_file() and not p.resolve().is_relative_to(excluded)
-                 and not any(x.startswith(".") for x in p.relative_to(input_path).parts)]
-    return [(p, kind) for p in sorted(found) if (kind := kind_of(p))]
+    """`list_files` for videos and photos alike, as (path, kind)."""
+    found = list_files(input_path, VIDEO_FORMATS.keys() | IMAGE_FORMATS.keys(), output_root)
+    return [(p, kind) for p in found if (kind := kind_of(p))]

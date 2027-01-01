@@ -58,7 +58,12 @@ def test_clip_is_cached_by_values(video_server: EditorServer,
                                   monkeypatch: pytest.MonkeyPatch) -> None:
     runs: list[int] = []
     real = tools.run
-    monkeypatch.setattr(tools, "run", lambda *a, **k: (runs.append(1), real(*a, **k))[1])
+    def counting(cmd, **kwargs):
+        if "libx264" in cmd:            # clip encodes, not the clipping check
+            runs.append(1)
+        return real(cmd, **kwargs)
+
+    monkeypatch.setattr(tools, "run", counting)
     values = {"basico": {"sombras": 30}}
     first = call(video_server, "/api/clip", {"start": 0, "values": values})
     again = call(video_server, "/api/clip", {"start": 0, "values": values})

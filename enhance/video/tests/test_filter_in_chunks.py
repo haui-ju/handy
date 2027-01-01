@@ -39,10 +39,11 @@ class Stage:
 
 
 def test_share_graphs_split_by_role() -> None:
-    ctx = _ctx(Path("."), Share(GRADE, RED_BIAS, True, False))
+    ctx = _ctx(Path("."), Share(GRADE, RED_BIAS, True, False, protect=False))
     pre, post = frames.share_graphs(ctx)
     assert pre is not None and "colorchannelmixer" in pre.chain and post is None
-    pre, post = frames.share_graphs(_ctx(Path("."), Share(GRADE, RED_BIAS, False, True)))
+    pre, post = frames.share_graphs(_ctx(Path("."), Share(GRADE, RED_BIAS, False, True,
+                                                  protect=False)))
     assert pre is None and post is not None and "exposure" in post.chain
     assert frames.share_graphs(_ctx(Path("."), None)) == (None, None)
 

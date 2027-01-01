@@ -22,15 +22,15 @@ correccion:
 # 2. BASICO: panel Básico de Lightroom, de -100 a 100 (exposición en EV)
 basico:
   exposicion: -0.35               # -3..3 EV  luz global: + más claro, - más oscuro
-  contraste: 25                   # -100..100  + separa claros y oscuros, - aplana
+  contraste: 23                   # -100..100  + separa claros y oscuros, - aplana
   iluminaciones: -20              # -100..100  - recupera zonas quemadas, + las aviva
-  sombras: 5                      # -100..100  + abre las zonas oscuras, - las cierra
+  sombras: 8                      # -100..100  + abre las zonas oscuras, - las cierra
   blancos: -10                    # -100..100  + blancos más brillantes, - más suaves
-  negros: -30                     # -100..100  + levanta el negro (mate), - negros más profundos
+  negros: -27                     # -100..100  + levanta el negro (mate), - negros más profundos
   temperatura: -5                 # -100..100  - más frío (azul), + más cálido (amarillo)
   matiz: 0                        # -100..100  - verdoso, + magenta/morado
   textura: 0                      # -100..100  [aproximado] detalle fino (poros, tela): + realza, - suaviza
-  claridad: 20                    # -100..100  contraste de medios tonos: + más "cuerpo", - más suave
+  claridad: 18                    # -100..100  contraste de medios tonos: + más "cuerpo", - más suave
   neblina: 0                      # -100..100  [aproximado] + quita la bruma, - agrega bruma
   intensidad: 5                   # -100..100  satura solo los colores apagados (protege la piel)
   saturacion: -15                 # -100..100  satura todo por igual (-100 = blanco y negro)
@@ -84,7 +84,7 @@ mezcla_colores:
 gradacion_color:
   sombras:  # zonas oscuras
     tono: 200                     # 0..360  color del tinte en grados
-    saturacion: 15                # 0..100  fuerza del tinte (0 = sin tinte)
+    saturacion: 14                # 0..100  fuerza del tinte (0 = sin tinte)
   medios:  # tonos medios (incluye la piel: poco)
     tono: 0                       # 0..360  color del tinte en grados
     saturacion: 0                 # 0..100  fuerza del tinte (0 = sin tinte)
@@ -109,6 +109,6 @@ detalle:
 
 # 8. EFECTOS: acabado final
 efectos:
-  vineta: -25                     # -100..0  oscurece las esquinas (solo se admite oscurecer)
+  vineta: -22                     # -100..0  oscurece las esquinas (solo se admite oscurecer)
   granulado: 8                    # 0..100  grano de película solo en la luminancia
   blanco_negro: false             # true/false  convierte a blanco y negro (al final; el color previo sirve para el tono gris)

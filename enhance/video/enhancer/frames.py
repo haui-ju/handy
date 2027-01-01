@@ -72,14 +72,17 @@ def share_graphs(ctx: StageContext) -> tuple[Graph | None, Graph | None]:
     if share is None:
         return None, None
     grade, measured = share.grade, share.measured
-    pre = _share_graph(ctx, Share(grade, measured, True, False)) if share.pre else None
-    post = _share_graph(ctx, Share(grade, measured, False, True)) if share.post else None
+    first = Share(grade, measured, True, False, share.protect)
+    last = Share(grade, measured, False, True, share.protect)
+    pre = _share_graph(ctx, first) if share.pre else None
+    post = _share_graph(ctx, last) if share.post else None
     return (pre if pre and pre.chain else None), (post if post and post.chain else None)
 
 
 def _share_graph(ctx: StageContext, part: Share) -> Graph:
     """Graph of one half of the filter, with its point-wise color baked into a LUT if possible."""
-    baked = lut.prepare(part.grade, part.measured, share_scope(part), ctx.workdir, ctx.run)
+    baked = lut.prepare(part.grade, part.measured, share_scope(part), ctx.workdir, ctx.run,
+                        protect=part.protect)
     return build_share(part, vulkan=vulkan.available(), baked=baked)
 
 

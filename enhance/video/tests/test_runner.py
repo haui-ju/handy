@@ -8,20 +8,19 @@ from rich.console import Console
 from enhancer import runner
 from enhancer.options import Options
 from enhancer.runner import EtaEstimator, run_batch
-from tests.conftest import needs_ffmpeg
+from tests.conftest import _ffmpeg, needs_ffmpeg
 from tests.fakes import FakeStage, NullUI
 
 pytestmark = needs_ffmpeg
 
 
 @pytest.fixture
-def tree(tmp_path, video_progressive, image_png):
-    """in/: a.mp4, b.mp4, c.mp4 (older mtime) and foto.png."""
+def tree(tmp_path, video_progressive):
+    """in/: a.mp4 (older mtime), b.mp4, c.mp4 and d.mp4."""
     src = tmp_path / "in"
     src.mkdir()
-    for name in ("a.mp4", "b.mp4", "c.mp4"):
+    for name in ("a.mp4", "b.mp4", "c.mp4", "d.mp4"):
         shutil.copyfile(video_progressive, src / name)
-    shutil.copyfile(image_png, src / "foto.png")
     os.utime(src / "a.mp4", (1_000_000_000, 1_000_000_000))
     return src
 
@@ -41,7 +40,8 @@ def out(tmp_path):
 def test_processes_all_with_atomic_output_and_mtime(tree, tmp_path):
     summary, _ = go(tree, tmp_path, FakeStage())
     assert (summary.done, summary.skipped, summary.failed) == (4, 0, 0)
-    assert sorted(p.name for p in out(tmp_path).glob("*.mp4")) == ["a.mp4", "b.mp4", "c.mp4"]
+    names = sorted(p.name for p in out(tmp_path).glob("*.mp4"))
+    assert names == ["a.mp4", "b.mp4", "c.mp4", "d.mp4"]
     assert not list(out(tmp_path).rglob("*.part*"))
     assert (out(tmp_path) / "a.mp4").stat().st_mtime == pytest.approx(1_000_000_000)
 
@@ -85,20 +85,26 @@ def test_two_stage_chain_feeds_output_into_next(tree, tmp_path):
     assert not list((tmp_path / "out" / ".enhance").rglob("inter_*"))  # work dir cleaned
 
 
-def test_stage_that_skips_photos_leaves_them_skipped_with_reason(tree, tmp_path):
-    summary, screen = go(tree, tmp_path, FakeStage(skip_images=True))
-    assert summary.done == 3 and summary.skipped == 1
-    assert ("finish", "foto.png", "skipped", "las fotos solo se mejoran con --mode ai") \
-        in screen.events
-    assert not (out(tmp_path) / "foto.png").exists()
+def narrow_video(path):
+    _ffmpeg("-f", "lavfi", "-i", "testsrc=s=64x96:r=5:d=1", "-c:v", "libx264", path)
 
 
-def test_skipped_stage_passes_file_to_the_next(tree, tmp_path):
-    skipper, worker = FakeStage("one", skip_images=True), FakeStage("two")
-    run_batch(tree / "foto.png", tmp_path / "out", Options(), chain=[skipper, worker],
+def test_stage_that_skips_a_file_leaves_it_skipped_with_reason(tree, tmp_path):
+    narrow_video(tree / "e.mp4")
+    summary, screen = go(tree, tmp_path, FakeStage(skip_narrow=True))
+    assert summary.done == 4 and summary.skipped == 1
+    assert ("finish", "e.mp4", "skipped", "demasiado angosto") in screen.events
+    assert not (out(tmp_path) / "e.mp4").exists()
+
+
+def test_skipped_stage_passes_file_to_the_next(tmp_path):
+    src = tmp_path / "e.mp4"
+    narrow_video(src)
+    skipper, worker = FakeStage("one", skip_narrow=True), FakeStage("two")
+    run_batch(src, tmp_path / "out", Options(), chain=[skipper, worker],
               screen=NullUI(), console=Console(file=open(os.devnull, "w")))
-    assert skipper.sources == [] and worker.sources == [tree / "foto.png"]
-    assert (out(tmp_path) / "foto.png").exists()
+    assert skipper.sources == [] and worker.sources == [src]
+    assert (out(tmp_path) / "e.mp4").exists()
 
 
 def test_failure_is_isolated_and_reported(tree, tmp_path):
@@ -154,7 +160,7 @@ def test_cancel_midway_leaves_pending_then_resume_completes(tree, tmp_path):
     stage = FakeStage()
     summary, _ = go(tree, tmp_path, stage)
     assert not summary.cancelled
-    assert stage.processed == ["b.mp4", "c.mp4"] + (["foto.png"])
+    assert stage.processed == ["b.mp4", "c.mp4"] + ["d.mp4"]
 
 
 def test_orphan_part_files_are_removed_at_start(tree, tmp_path):
@@ -166,12 +172,13 @@ def test_orphan_part_files_are_removed_at_start(tree, tmp_path):
 
 
 def test_dry_run_prints_plan_and_writes_nothing(tree, tmp_path):
+    narrow_video(tree / "e.mp4")
     console = Console(record=True, width=120, file=open(os.devnull, "w"))
     summary = run_batch(tree, tmp_path / "out", Options(dry_run=True),
-                        chain=[FakeStage(skip_images=True)], screen=NullUI(), console=console)
+                        chain=[FakeStage(skip_narrow=True)], screen=NullUI(), console=console)
     text = console.export_text()
-    assert "a.mp4" in text and "160x120" in text and "foto.png" in text
-    assert "las fotos solo se mejoran" in text
+    assert "a.mp4" in text and "160x120" in text and "e.mp4" in text
+    assert "demasiado angosto" in text
     assert summary.failed == 0 and not (tmp_path / "out").exists()
 
 
@@ -196,12 +203,13 @@ class TestEta:
         eta.record(weight=10, seconds=30)          # real time is 3x the estimate
         assert eta.remaining(100) == pytest.approx(300)
 
-    def test_longer_file_weighs_more(self, tree, tmp_path, video_progressive):
+    def test_longer_file_weighs_more(self, tree, tmp_path):
+        narrow_video(tree / "e.mp4")
         items = runner.plan_items(
             runner.discover(tree, tmp_path / "out", [FakeStage()]),
             [FakeStage(weight=lambda i: i.width * (i.duration or 1))], Options())
         weights = {i.job.rel: i.weight for i in items}
-        assert weights["a.mp4"] > weights["foto.png"]
+        assert weights["a.mp4"] > weights["e.mp4"]
 
 
 def test_sigint_sets_cancel_event_and_restores_handler(tree, tmp_path):
@@ -234,7 +242,7 @@ def test_log_is_written_next_to_the_result_only_with_flag(tree, tmp_path, quiet_
     for needle in ("env: test", "comando:", "original: video 160x120", "copiando",
                    "── resumen ──", "resultado: listo", "pico de disco", "después: 160x120"):
         assert needle in text, needle
-    assert (out(tmp_path) / "foto.log").exists()
+    assert (out(tmp_path) / "d.log").exists()
     other = tmp_path / "other"
     other.mkdir()
     run_batch(tree, other, Options(), chain=[FakeStage()], screen=NullUI(),
@@ -288,9 +296,9 @@ def test_runner_gives_the_screen_file_meta_and_progress_events(tree, tmp_path):
     assert all(p.step == "copiando" for p in screen.progress_events)
 
 
-def test_clean_mode_with_filter_processes_photos_too(tmp_path, video_progressive, image_png,
+def test_clean_mode_with_filter_processes_only_the_videos(tmp_path, video_progressive, image_png,
                                                      monkeypatch):
-    """A mixed folder in clean mode with a filter: videos get clean + filter, photos the filter."""
+    """A mixed folder in clean mode with a filter: videos get clean + filter, photos are ignored."""
     from enhance_shared import vulkan
     from enhance_shared.grading import DEFAULT_LUT_DIRS, FILTERS_DIR, load_filters
     from enhance_shared.probe import probe
@@ -303,13 +311,13 @@ def test_clean_mode_with_filter_processes_photos_too(tmp_path, video_progressive
     options = Options(preset="light", filter_name="cine", filter_grade=cine)
     summary = run_batch(src, tmp_path / "out", options, screen=NullUI(),
                         console=Console(file=open(os.devnull, "w")))
-    assert (summary.done, summary.skipped, summary.failed) == (2, 0, 0)
-    assert probe(out(tmp_path) / "foto.png").kind == "image"
+    assert (summary.done, summary.skipped, summary.failed) == (1, 0, 0)
+    assert not (out(tmp_path) / "foto.png").exists()
     assert probe(out(tmp_path) / "clip.mp4").has_audio
     plain = Options(preset="light")
     again = run_batch(src, tmp_path / "out", plain, screen=NullUI(),
                       console=Console(file=open(os.devnull, "w")))
-    assert again.skipped == 1 and again.done == 1      # the photo (no stage) skips; video redone
+    assert again.done == 1                             # changed options: video redone
 
 
 # --- reanudación y resumen -----------------------------------------------------------------
@@ -336,7 +344,7 @@ def test_summary_carries_a_report_per_file_with_steps_and_paths(tree, tmp_path, 
     summary = run_batch(tree, tmp_path / "out", Options(log=True), chain=[FakeStage()],
                         screen=NullUI(), console=Console(file=open(os.devnull, "w")),
                         preview_seconds=5.0, choose_seconds=7.0)
-    assert [f.name for f in summary.files] == ["a.mp4", "b.mp4", "c.mp4", "foto.png"]
+    assert [f.name for f in summary.files] == ["a.mp4", "b.mp4", "c.mp4", "d.mp4"]
     first = summary.files[0]
     assert first.status == "done" and first.before == "160x120" == first.after
     assert first.result_path == out(tmp_path) / "a.mp4"

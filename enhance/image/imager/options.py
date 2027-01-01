@@ -14,6 +14,7 @@ class Options:
     filter_grade: Grade | None = None
     format: str = "png"                 # "png" or "jpg"
     force_deblock: bool = False
+    protect: bool = True
     dry_run: bool = False
     log: bool = False
     debug: bool = False
@@ -21,5 +22,5 @@ class Options:
     def fingerprint(self) -> str:
         """Stable hash of what changes the result (not dry_run, log nor debug)."""
         look = fingerprint(self.filter_grade) if self.filter_grade else None
-        data = [self.format, self.force_deblock, look]
+        data = [self.format, self.force_deblock, self.protect, look]
         return hashlib.sha1(json.dumps(data).encode()).hexdigest()[:16]

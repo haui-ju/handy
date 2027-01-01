@@ -23,6 +23,7 @@ uv run image/enhance.py foto.jpg salida --filtro          # vistas previas sobre
 | Opción | Qué hace |
 |---|---|
 | `--filtro [nombre]` | Los mismos filtros que el video (`../shared/filtros/`). Sin nombre genera vistas previas en `<salida>/filtros/`, marca los recomendados y pregunta (necesita terminal) |
+| `--sin-proteccion` | Aplica el filtro tal cual, sin proteger luces ni sombras |
 | `--formato png\|jpg` | PNG sin pérdida (por defecto) o JPEG de calidad 95 sin submuestreo de color |
 | `--quitar-jpeg` | Limpia los bloques JPEG aunque no se detecten: úsala con fotos dañadas y luego reescaladas |
 | `--dry-run` | Plan y estimación por foto, sin procesar ni escribir |

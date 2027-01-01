@@ -15,7 +15,9 @@ from rich.console import Console
 
 from enhance_shared import hang, preview, tools
 from enhance_shared.debug import Debug, NullDebug
+from enhance_shared.formats import VIDEO_FORMATS
 from enhance_shared.grading import DEFAULT_LUT_DIRS, FILTERS_DIR, FilterSet, Grade, load_filters
+from enhance_shared.media import kind_of, list_files
 from enhancer import encode, prefetch, stabilize
 from enhancer.options import Options, OptionsError
 from enhancer.runner import RESTARTS_ENV, gpu_restarts, run_batch
@@ -25,9 +27,9 @@ ENTRY = Path(__file__).resolve().parent.parent / "enhance.py"
 ASK = "\0ask"      # value of a bare `--filtro`: generate previews and ask
 
 DESCRIPTION = """\
-Mejora la calidad de videos y fotos en tu máquina, sin servicios en la nube.
+Mejora la calidad de videos en tu máquina, sin servicios en la nube.
 
-  enhance.py <entrada> <salida> [opciones]    mejora un archivo o una carpeta
+  enhance.py <entrada> <salida> [opciones]    mejora un video o una carpeta
   enhance.py doctor                           revisa que todo esté instalado
   enhance.py editor [imagen-o-video]          abre el editor visual de filtros
   enhance.py benchmark [video]                mide tu GPU y guarda la mejor configuración
@@ -65,7 +67,8 @@ def build_parser(filters: FilterSet | None = None) -> argparse.ArgumentParser:
     parser._optionals.title = "opciones"
     parser.add_argument("-h", "--help", action="help", help="muestra esta ayuda y termina")
     parser.add_argument("input", metavar="entrada", type=Path,
-                        help="archivo o carpeta (recursiva) a mejorar")
+                        help="video, o carpeta con videos (solo su primer nivel; "
+                        "las subcarpetas se ignoran)")
     parser.add_argument("output", metavar="salida", type=Path,
                         help="carpeta donde se crea enhanced/")
     parser.add_argument("--mode", default="clean", help="clean (por defecto, filtros de ffmpeg) "
@@ -88,11 +91,10 @@ def build_parser(filters: FilterSet | None = None) -> argparse.ArgumentParser:
     parser.add_argument("--model", help="modelo del modo ai: rapido (por defecto: IA en "
                         "streaming con OpenVINO, mucho más veloz), calidad (igual en "
                         "streaming, con un modelo para video real: bastante mejor y más lento), "
-                        "fast (Real-ESRGAN ncnn a resolución completa) o quality. Las fotos con "
-                        "rapido o calidad usan siempre el mejor modelo")
+                        "fast (Real-ESRGAN ncnn a resolución completa) o quality")
     parser.add_argument("--ia-mezcla", type=_integer, metavar="0-100",
-                        help="rapido, calidad y fotos: cuánto pesa la IA frente al escalado normal "
-                        "(por defecto 50 en rapido, 80 en calidad y 85 en fotos; menos = más "
+                        help="rapido y calidad: cuánto pesa la IA frente al escalado normal "
+                        "(por defecto 50 en rapido y 80 en calidad; menos = más "
                         "natural, más = más detalle)")
     parser.add_argument("--ia-entrada", type=_integer, metavar="50-100",
                         help="rapido y calidad: %% de la resolución de entrada que ve la IA "
@@ -119,6 +121,9 @@ def build_parser(filters: FilterSet | None = None) -> argparse.ArgumentParser:
                         help="aplica un acabado profesional: luz, color y definición "
                         "(ver la lista abajo). Sin nombre, genera vistas previas de todos "
                         "y te deja elegir; normal = sin cambios")
+    parser.add_argument("--sin-proteccion", action="store_true",
+                        help="aplica el filtro tal cual, sin proteger luces ni sombras (look "
+                        "extremo a propósito)")
     return parser
 
 
@@ -191,7 +196,8 @@ def _options_from(parsed: argparse.Namespace, console: Console) -> Options:
     extra = {key: value for key, value in given.items() if value is not None}
     return Options(mode=parsed.mode, stabilize=_strength(parsed), fps=parsed.fps,
                    crf=parsed.crf, encoder=parsed.codificador, dry_run=parsed.dry_run,
-                   log=parsed.log, debug=parsed.debug, **extra)
+                   log=parsed.log, debug=parsed.debug, protect=not parsed.sin_proteccion,
+                   **extra)
 
 
 def _check_encoder(options: Options) -> None:
@@ -237,19 +243,25 @@ def _ask_filter(parsed: argparse.Namespace, options: Options, filters: FilterSet
     if not sys.stdin.isatty():
         raise FilterError("--filtro sin nombre necesita una terminal interactiva; "
                           "indica el filtro con --filtro <nombre>.")
+    if not list_files(parsed.input, VIDEO_FORMATS, parsed.output):
+        raise FilterError("no hay videos en la entrada para las vistas previas "
+                          "(las subcarpetas se ignoran).")
     for message in filters.errors.values():
         console.print(f"[yellow]Aviso:[/yellow] filtro con error, no disponible: {message}")
     cancel = threading.Event()
     started = time.monotonic()
     recommended: dict[str, str] = {}
+    warnings: dict[str, str] = {}
     parsed.debug_seed = Debug() if parsed.debug else None
     folder = preview.generate(parsed.input, parsed.output, filters.filters, console=console,
                               cancel=cancel, recommended=recommended,
+                              warnings=warnings, protection=options.protect,
                               debug=parsed.debug_seed or NullDebug())
     generated = time.monotonic()
     parsed.prefetch = prefetch.start(parsed.input, parsed.output, options)
     try:
-        name = preview.choose(filters.filters, folder, console, recommended=recommended)
+        name = preview.choose(filters.filters, folder, console, recommended=recommended,
+                              warnings=warnings)
     except BaseException:
         if parsed.prefetch is not None:
             parsed.prefetch.close()
@@ -278,6 +290,9 @@ def _warn_ignored(parsed: argparse.Namespace, console: Console) -> None:
 def _check_paths(input_path: Path, output_path: Path) -> None:
     if not input_path.exists():
         raise PathError(f"la entrada no existe: {input_path}")
+    if input_path.is_file() and kind_of(input_path) == "image":
+        raise PathError(f"{input_path.name} es una imagen y esta herramienta solo procesa "
+                        "videos. Usa la de imagen: uv run image/enhance.py <entrada> <salida>")
     if output_path.exists() and not output_path.is_dir():
         raise PathError(f"la salida debe ser una carpeta, pero es un archivo: {output_path}")
     source, target = input_path.resolve(), output_path.resolve()

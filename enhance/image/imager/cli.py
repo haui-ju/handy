@@ -63,6 +63,8 @@ def build_parser(filters: FilterSet) -> argparse.ArgumentParser:
     add("output", metavar="salida", type=Path, help="carpeta donde se crea enhanced/")
     add("--filtro", nargs="?", const=ASK, metavar="NOMBRE",
         help="acabado de color; sin nombre genera vistas previas sobre tu foto y pregunta")
+    add("--sin-proteccion", action="store_true",
+        help="aplica el filtro tal cual, sin proteger luces ni sombras")
     add("--formato", choices=("png", "jpg"), default="png",
         help="png sin pérdida (por defecto) o jpg de alta calidad")
     add("--quitar-jpeg", action="store_true",
@@ -100,7 +102,7 @@ def _options(parsed: argparse.Namespace, filters: FilterSet, console: Console,
             raise UsageError("--filtro sin nombre necesita una terminal interactiva; "
                              "indica el filtro con --filtro <nombre>.")
         name = previews.ask(parsed.input, parsed.output, filters, console,
-                            debug=seed)
+                            protect=not parsed.sin_proteccion, debug=seed)
     if name is not None:
         grade = filters.filters.get(name)
         if grade is None:
@@ -108,7 +110,7 @@ def _options(parsed: argparse.Namespace, filters: FilterSet, console: Console,
                 "Filtros disponibles: " + ", ".join(filters.filters))
             raise UsageError(f"no existe el filtro '{name}' o es inválido. {detail}")
     return Options(filter_name=name, filter_grade=grade, format=parsed.formato,
-                   force_deblock=parsed.quitar_jpeg,
+                   force_deblock=parsed.quitar_jpeg, protect=not parsed.sin_proteccion,
                    dry_run=parsed.dry_run, log=parsed.log, debug=parsed.debug)
 
 

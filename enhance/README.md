@@ -1,6 +1,6 @@
 # enhance
 
-Mejora videos (y fotos, en modo `ai`) en tu máquina: sin nube y sin GPU NVIDIA. Ctrl+C guarda el avance; repetir el mismo comando continúa.
+Mejora videos en tu máquina: sin nube y sin GPU NVIDIA. Ctrl+C guarda el avance; repetir el mismo comando continúa.
 
 ## Estructura
 
@@ -32,8 +32,14 @@ Máxima calidad (x4 hasta 2,5 MP, x2 por encima, lado largo hasta 7680 px; 1 a 3
 uv run enhance.py <entrada> <salida> [--parametro <valor>] [--bandera]
 ```
 
-- `<entrada>`: archivo o carpeta (recursiva). Nunca se modifica.
+- `<entrada>`: un video o una carpeta (ver "Entradas"). Nunca se modifica.
 - `<salida>`: carpeta. Los resultados quedan en `<salida>/enhanced/`.
+
+### Entradas de video
+
+- Un video suelto, o los videos del **primer nivel** de una carpeta: las subcarpetas, las fotos y los demás archivos se ignoran.
+- Formatos (sin importar mayúsculas): `.mp4`, `.mov`, `.m4v`, `.mkv`, `.avi`, `.mts`, `.m2ts`, `.3gp`, `.webm`, `.mpg`, `.mpeg`, `.wmv` (lista única en `shared/src/enhance_shared/formats.py`).
+- Una imagen como entrada termina con código `2`: usa la herramienta de imagen, `uv run image/enhance.py …` (desde `enhance/`).
 
 Códigos de salida: `0` bien, `1` hubo archivos fallidos, `2` argumentos inválidos, `3` falta una herramienta, `130` Ctrl+C.
 
@@ -41,17 +47,18 @@ Códigos de salida: `0` bien, `1` hubo archivos fallidos, `2` argumentos inváli
 
 | Parámetro | Valores | Por defecto | Qué hace |
 |---|---|---|---|
-| `--mode <m>` | `clean`, `ai` | `clean` | `clean`: filtros de ffmpeg en CPU (ruido, nitidez, desentrelazado). `ai`: Real-ESRGAN escala con IA en la GPU; también procesa fotos |
+| `--mode <m>` | `clean`, `ai` | `clean` | `clean`: filtros de ffmpeg en CPU (ruido, nitidez, desentrelazado). `ai`: Real-ESRGAN escala con IA en la GPU |
 | `--preset <p>` | `light`, `medium`, `strong` | `medium` | Intensidad de `clean`. `strong` es lento (en 4K, ~30x la duración) y puede verse "plástico" |
 | `--stabilize` | bandera | apagado | Estabiliza (solo `clean`, vidstab de 2 pasadas). Recorta un poco el encuadre. Será alias de `--estabilizar normal` |
 | `--estabilizar [<f>]` | `suave`, `normal`, `fuerte`, `tripode`; sin valor = `normal` | apagado | Estabiliza en todos los modos. `suave` deja pasar paneos, `fuerte` da cámara de estabilizador, `tripode` fija el encuadre (recorta mucho si hay paneos). Ponlo después de `<entrada> <salida>` |
 | `--estabilizar-zoom-max <n>` | 0–30 | `8` | Zoom máximo (%) de la estabilización: si la intensidad pedida recorta más, baja sola a una más suave (`tripode` → `fuerte` → `normal` → `suave`) y lo avisa. Si ni `suave` cumple, usa `suave`. `30` = sin límite |
 | `--scale <n>` | `2`, `3`, `4` | `2` | Factor de escala (modo `ai`). Tope: 3840 px de lado largo (se reduce el factor y se avisa) |
-| `--model <m>` | `rapido`, `calidad`, `fast`, `quality` | `rapido` | `rapido` = IA en streaming con OpenVINO (ver "Motor rápido"; solo x2; si falta OpenVINO usa `fast` y avisa). `calidad` = el mismo motor con una red para video real (ver "Modo calidad"): bastante más nítido, unas 3–5x más lento. `fast` = `realesr-animevideov3` por ncnn a resolución completa. `quality` = `realesrgan-x4plus` (~10x más lento). Las **fotos** con `rapido` o `calidad` usan siempre `realesrgan-x4plus` |
+| `--model <m>` | `rapido`, `calidad`, `fast`, `quality` | `rapido` | `rapido` = IA en streaming con OpenVINO (ver "Motor rápido"; solo x2; si falta OpenVINO usa `fast` y avisa). `calidad` = el mismo motor con una red para video real (ver "Modo calidad"): bastante más nítido, unas 3–5x más lento. `fast` = `realesr-animevideov3` por ncnn a resolución completa. `quality` = `realesrgan-x4plus` (~10x más lento) |
 | `--ia-entrada <n>` | 50–100 | `60` (`rapido`), `100` (`calidad`) | `rapido` y `calidad`: porcentaje de la resolución de entrada que ve la IA. Más = más detalle y más lento |
-| `--ia-mezcla <n>` | 0–100 | `50` (`rapido`), `80` (`calidad`), `85` (fotos) | Cuánto pesa la IA frente al escalado normal. Menos = más natural, más = más detalle (y más aspecto de pintura) |
+| `--ia-mezcla <n>` | 0–100 | `50` (`rapido`), `80` (`calidad`) | Cuánto pesa la IA frente al escalado normal. Menos = más natural, más = más detalle (y más aspecto de pintura) |
 | `--fps <n>` | entero (máx. 120) | sin cambio | Opcional y costoso: interpola cuadros con RIFE, con cualquier modo (`rapido` interpola cada tramo a la resolución original, antes de la IA; `--dry-run` dice cuánto suma). Se omite si ya tiene `n` fps o más |
 | `--filtro [<nombre>]` | un filtro de `shared/filtros/` | sin filtro | Look de color. Sin valor: crea vistas previas y te deja elegir. `normal` = sin cambios |
+| `--sin-proteccion` | — | protegido | Aplica el filtro tal cual. Sin esta opción, cada filtro suaviza la llegada a blanco y negro puros y, si quema o aplasta más que el original (más de 1,5 puntos de blanco o 3 de negro), baja solo su exposición, blancos, negros y contraste; las vistas previas marcan ⚠ los que aun así recortan |
 | `--crf <n>` | 0–51 | `18` | Calidad del encode final (menor es mejor y pesa más) |
 | `--codificador <m>` | `auto`, `hw`, `cpu` | `auto` | Encode final: `hw` = GPU Intel (`hevc_vaapi`, ~20x más rápido), `cpu` = `libx265`; `auto` usa hardware si funciona y si no CPU |
 | `--log` | bandera | apagado | Escribe `<nombre>.log` junto a cada resultado: tiempos, comandos y resumen |
@@ -102,7 +109,7 @@ Variantes:
 ```bash
 uv run enhance.py video.mp4 salida --preset light                     # rápido, solo limpieza
 uv run enhance.py video.mp4 salida --mode ai --fps 60 --dry-run       # solo el plan y la estimación
-uv run enhance.py ~/Videos salida --mode ai                           # carpeta completa
+uv run enhance.py ~/Videos salida --mode ai                           # los videos de la carpeta
 uv run enhance.py video.mp4 salida --mode ai --filtro pelicula-fria   # filtro directo, sin preguntar
 ```
 
@@ -148,7 +155,7 @@ Qué se genera:
 
 ```
 <salida>/enhanced/
-├── <subcarpetas iguales>/<nombre>.mp4 | .png
+├── <nombre>.mp4
 ├── <nombre>.log     # solo con --log; si reanudas, agrega "── reanudación ──"
 ├── enhance.log      # una línea por archivo: estado, duración, resolución antes -> después
 └── failed.md        # solo si hubo fallos: archivo y motivo
@@ -211,7 +218,7 @@ Modo `clean` (una sola pasada de ffmpeg, sin tramos ni GPU):
                           (+ filtro fundido en la misma cadena) → HEVC + audio → resultado
 ```
 
-Con `--fps` en `clean`, la limpieza va primero y RIFE después. Con el motor `rapido` es al revés: cada tramo se interpola a la resolución original y la IA procesa los cuadros ya interpolados. Las fotos solo pasan por `ai` (salen como PNG sin pérdida, con la orientación EXIF aplicada) o por el filtro.
+Con `--fps` en `clean`, la limpieza va primero y RIFE después. Con el motor `rapido` es al revés: cada tramo se interpola a la resolución original y la IA procesa los cuadros ya interpolados.
 
 ### Por qué tramos de 10 s
 
@@ -228,11 +235,9 @@ Un video de 56 s (592x1280, 1684 cuadros) con `--filtro invierno --estabilizar s
 
 Para que haya menos "hervor" de compresión y parpadeo, antes de la IA se aplica una reducción de ruido temporal suave (`atadenoise`; se omite si el filtro ya limpia fuerte: `alta` o 25 puntos o más) y a la salida de la IA un promedio temporal que solo actúa en los píxeles que casi no cambian, así que lo que se mueve no deja estela. Con `--debug`, la sección `[pulido]` da el parpadeo en zonas quietas de la entrada y de la salida (niveles sobre 255; comparable entre corridas del mismo video y filtro). Para comparar sin el pulido: `ENHANCE_DENOISE=none ENHANCE_AI_STABLE=none`.
 
-### Modo calidad (`--model calidad`) y fotos
+### Modo calidad (`--model calidad`)
 
 Para video real de calidad media o buena. Es el motor rápido con otra red: `realesr-general-x4v3` (entrenada con imágenes reales, mezclada al 50 % con su variante sin reducción de ruido para conservar textura), viendo el 100 % de la resolución y pesando un 80 % en la mezcla. En la iGPU Arrow Lake va a ~1,7 cuadros/s a 720x1280 (10 s de video: 3 a 4 min; 30 s: unos 9 min), más unos 3 min la primera vez de cada tamaño para preparar el modelo INT8. Es el que conviene si la espera no importa; `rapido` sigue siendo el de diario.
-
-Las **fotos** (con `rapido` o `calidad`) usan `realesrgan-x4plus`, mezclado al 85 % con el original escalado y con un realce suave: quita los bloques del JPEG y mantiene letras y texturas. Tarda unos segundos por foto.
 
 ### El modelo de IA (Real-ESRGAN)
 

@@ -38,13 +38,22 @@ EXPOSURE_GAMMA = 2.2
 TINT_PER_POINT = 0.0012
 # --- contrast / saturation / vibrance ---
 CONTRAST_PER_POINT = 0.004
+CONTRAST_X = 0.20                    # S curve: points this far from mid grey
+CONTRAST_END = 0.08                  # ... and this far from black and white, where
+CONTRAST_END_SLOPE = 0.85            # the slope never goes below this
 SATURATION_PER_POINT = 0.01
 VIBRANCE_PER_POINT = 0.012
 # --- tone curve: (x of the point, how far v=100 moves it) ---
 BLACKS_X, BLACKS_SHIFT = 0.10, 0.10
+DEEP_X = 0.04                        # extra point in the deep darks, see `tone_points`
 SHADOWS_X, SHADOWS_SHIFT = 0.25, 0.20
 HIGHLIGHTS_X, HIGHLIGHTS_SHIFT = 0.75, 0.20
 WHITES_X, WHITES_SHIFT = 0.90, 0.12
+# --- highlight shoulder and shadow toe (protection, last point-wise step) ---
+# The ends stay just outside the near-white / near-black thresholds of `protection`, so the
+# curve softens the way into pure white and black without hiding clipping.
+PROTECTION_CURVE = ((0.0, 0.012), (0.10, 0.104), (0.25, 0.25), (0.70, 0.70), (0.85, 0.845),
+                    (1.0, 0.984))
 # --- texture / clarity: luma-only unsharp. ffmpeg's unsharp overflows with large kernels in
 # 10-bit formats, so it runs in 8-bit yuv444p; 13x13 is the largest kernel it accepts ---
 TEXTURE_PER_POINT = 0.015
@@ -53,7 +62,7 @@ CLARITY_PER_POINT = 0.011
 CLARITY_SIZE = 13
 DETAIL_FORMAT = "yuv444p"
 # --- haze (approximation: black point + contrast + saturation) ---
-HAZE_BLACK_PER_POINT = 0.0012
+HAZE_BLACK_PER_POINT = 0.0004
 HAZE_CONTRAST_PER_POINT = 0.003
 HAZE_SATURATION_PER_POINT = 0.003
 # --- HSL mixer ---
@@ -158,7 +167,7 @@ def tint(basic: Basic) -> str:
     if not basic.matiz:
         return ""
     green = -basic.matiz * TINT_PER_POINT
-    return f"colorbalance=gs={num(green)}:gm={num(green)}:gh={num(green)}"
+    return f"colorbalance=gs={num(green)}:gm={num(green)}:gh={num(green)}:pl=1"
 
 
 def tone_points(basic: Basic) -> Points:
@@ -168,7 +177,10 @@ def tone_points(basic: Basic) -> Points:
              (WHITES_X, basic.blancos * WHITES_SHIFT))
     if not any(shift for _, shift in moves):
         return ()
-    points = [(0.0, 0.0)]
+    # A point on the straight line to the blacks point: without it pchip would bend the deep
+    # darks (even a lifting curve would darken them).
+    first = min(1.0, max(0.0, BLACKS_X + moves[0][1] / 100))
+    points = [(0.0, 0.0), (DEEP_X, first * DEEP_X / BLACKS_X)]
     for x, shift in moves:
         y = min(1.0, max(0.0, x + shift / 100))
         points.append((x, max(y, points[-1][1])))
@@ -193,6 +205,11 @@ def user_curve(curve: Curve) -> str:
     return _curves_arg(curve.maestra, curve.rojo, curve.verde, curve.azul)
 
 
+def shoulder_toe() -> str:
+    """Soft shoulder in the highlights and toe in the shadows."""
+    return _curves_arg(PROTECTION_CURVE)
+
+
 def haze_levels(basic: Basic) -> str:
     """[aproximado] Dehaze (+) darkens the black point; haze (-) lifts it."""
     black = basic.neblina * HAZE_BLACK_PER_POINT
@@ -204,10 +221,29 @@ def haze_levels(basic: Basic) -> str:
     return ""
 
 
-def eq(basic: Basic) -> str:
-    """Contrast and saturation (with the haze contribution) in a single eq."""
-    contrast = (1 + basic.contraste * CONTRAST_PER_POINT) * (
+def _contrast(basic: Basic) -> float:
+    """Contrast factor at mid grey, with the haze contribution."""
+    return (1 + basic.contraste * CONTRAST_PER_POINT) * (
         1 + basic.neblina * HAZE_CONTRAST_PER_POINT)
+
+
+def contrast_curve(basic: Basic) -> str:
+    """More contrast as an S curve: the asked slope at mid grey, and the ends stay at 0 and 1
+    (a linear stretch would turn dark and light areas into flat black and white)."""
+    contrast = _contrast(basic)
+    if contrast - 1 < 1e-4:
+        return ""
+    spread = CONTRAST_X * contrast
+    # Without a point next to each end, pchip would flatten a strong S there.
+    end = CONTRAST_END * max(CONTRAST_END_SLOPE, (0.5 - spread) / (0.5 - CONTRAST_X))
+    return _curves_arg(((0.0, 0.0), (CONTRAST_END, end), (0.5 - CONTRAST_X, 0.5 - spread),
+                        (0.5, 0.5), (0.5 + CONTRAST_X, 0.5 + spread),
+                        (1.0 - CONTRAST_END, 1.0 - end), (1.0, 1.0)))
+
+
+def eq(basic: Basic) -> str:
+    """Saturation and less contrast (with the haze contribution) in a single eq."""
+    contrast = min(1.0, _contrast(basic))
     saturation = (1 + basic.saturacion * SATURATION_PER_POINT) * (
         1 + basic.neblina * HAZE_SATURATION_PER_POINT)
     if abs(contrast - 1) < 1e-4 and abs(saturation - 1) < 1e-4:
@@ -278,6 +314,7 @@ def color_grade(grade: ColorGrade) -> str:
         if zone.saturacion:
             red, green, blue = _zone_offsets(zone)
             parts += [f"r{letter}={num(red)}", f"g{letter}={num(green)}", f"b{letter}={num(blue)}"]
+    # pl: tinting keeps the lightness, so a blue shadow does not turn into a black one
     return "colorbalance=" + ":".join(parts) if parts else ""
 
 

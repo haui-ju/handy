@@ -87,7 +87,7 @@ def test_previews_and_choice_on_the_photo(tmp_path):
     src = write_photo(tmp_path / "a.png", 120, 80)
     filters = load_filters(FILTERS_DIR)
     some = type(filters)({n: filters.filters[n] for n in ("normal", "invierno")}, {})
-    name = previews.ask(src, tmp_path / "o", some, cli.Console(),
+    name = previews.ask(src, tmp_path / "o", some, cli.Console(), protect=True,
                         answer=lambda _: "invierno")
     assert name == "invierno"
     assert (tmp_path / "o" / "filtros" / "invierno" / "1.jpg").exists()
@@ -117,7 +117,7 @@ def test_help(capsys):
     assert exit_.value.code == 0
     out = capsys.readouterr().out
     for flag in ("--filtro", "--formato", "--quitar-jpeg", "--log", "--debug", "--dry-run",
-                 "invierno"):
+                 "--sin-proteccion", "invierno"):
         assert flag in out
 
 

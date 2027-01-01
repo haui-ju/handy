@@ -10,6 +10,7 @@ import numpy as np
 from PIL import Image
 
 from enhance_shared import grading, tools
+from enhance_shared.debug import NullDebug
 from imager.photo import to_uint
 
 Trace = Callable[[str], None]
@@ -28,18 +29,21 @@ def _run(cmd: Sequence[str | Path]) -> None:
 
 
 def _measure(source: np.ndarray) -> grading.Measured:
-    """White balance and levels of the original photo."""
+    """White balance, levels and clipping sample of the original photo."""
     with tempfile.TemporaryDirectory(prefix="enhance-measure-") as tmp:
         path = Path(tmp) / "source.png"
         Image.fromarray(to_uint(source, 8)).save(path, compress_level=1)
         return grading.measure_frames([path])
 
 
-def chain_for(grade: grading.Grade, source: np.ndarray) -> str:
-    """RGB filtergraph of `grade` for this photo."""
-    measured = _measure(source) if grading.needs_measure(grade) else None
-    graph = grading.build_graph(grading.for_still(grade), measured, vulkan=False)
-    return rgb_chain(graph.chain)
+def chain_for(grade: grading.Grade, source: np.ndarray, *, protect: bool,
+              debug: NullDebug) -> tuple[str, str]:
+    """(RGB filtergraph, Spanish warning) of `grade` for this photo."""
+    measured = _measure(source) if protect or grading.needs_measure(grade) else None
+    protection = grading.protect(grade, measured, enabled=protect, run=_run, debug=debug)
+    graph = grading.build_graph(grading.for_still(protection.grade), measured, vulkan=False,
+                                protect=protect)
+    return rgb_chain(graph.chain), protection.warning
 
 
 def apply(rgb: np.ndarray, chain: str, trace: Trace = lambda line: None) -> np.ndarray:

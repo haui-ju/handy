@@ -22,15 +22,15 @@ correccion:
 # 2. BASICO: panel Básico de Lightroom, de -100 a 100 (exposición en EV)
 basico:
   exposicion: 0                   # -3..3 EV  luz global: + más claro, - más oscuro
-  contraste: 35                   # -100..100  + separa claros y oscuros, - aplana
+  contraste: 30                   # -100..100  + separa claros y oscuros, - aplana
   iluminaciones: -25              # -100..100  - recupera zonas quemadas, + las aviva
-  sombras: 10                     # -100..100  + abre las zonas oscuras, - las cierra
+  sombras: 16                     # -100..100  + abre las zonas oscuras, - las cierra
   blancos: 15                     # -100..100  + blancos más brillantes, - más suaves
-  negros: -25                     # -100..100  + levanta el negro (mate), - negros más profundos
+  negros: -20                     # -100..100  + levanta el negro (mate), - negros más profundos
   temperatura: 0                  # -100..100  - más frío (azul), + más cálido (amarillo)
   matiz: 0                        # -100..100  - verdoso, + magenta/morado
-  textura: 10                     # -100..100  [aproximado] detalle fino (poros, tela): + realza, - suaviza
-  claridad: 25                    # -100..100  contraste de medios tonos: + más "cuerpo", - más suave
+  textura: 8                      # -100..100  [aproximado] detalle fino (poros, tela): + realza, - suaviza
+  claridad: 20                    # -100..100  contraste de medios tonos: + más "cuerpo", - más suave
   neblina: 0                      # -100..100  [aproximado] + quita la bruma, - agrega bruma
   intensidad: 0                   # -100..100  satura solo los colores apagados (protege la piel)
   saturacion: 0                   # -100..100  satura todo por igual (-100 = blanco y negro)
@@ -109,6 +109,6 @@ detalle:
 
 # 8. EFECTOS: acabado final
 efectos:
-  vineta: -20                     # -100..0  oscurece las esquinas (solo se admite oscurecer)
-  granulado: 15                   # 0..100  grano de película solo en la luminancia
+  vineta: -16                     # -100..0  oscurece las esquinas (solo se admite oscurecer)
+  granulado: 13                   # 0..100  grano de película solo en la luminancia
   blanco_negro: true              # true/false  convierte a blanco y negro (al final; el color previo sirve para el tono gris)

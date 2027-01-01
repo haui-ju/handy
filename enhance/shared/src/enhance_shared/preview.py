@@ -17,11 +17,14 @@ from enhance_shared.debug import NullDebug
 from enhance_shared.grading import (
     NORMAL,
     Grade,
+    Measured,
+    Protection,
     build_graph,
     ffmpeg_args,
     for_still,
     measure_frames,
     needs_measure,
+    protect,
     recommend,
 )
 from enhance_shared.media import list_media
@@ -119,13 +122,28 @@ def _extract(source: Path, position: float | None, out: Path, cancel: threading.
                "-frames:v", "1", "-vf", _scale(MAX_SIDE), out], cancel=cancel)
 
 
+def _protect_all(filters: Mapping[str, Grade], measured: Measured | None, enabled: bool,
+                 cancel: threading.Event) -> dict[str, Protection]:
+    """Clipping check of every filter on the preview frames, a few at a time."""
+    def run(cmd: list) -> None:
+        tools.run(cmd, cancel=cancel, low_priority=True)
+
+    with ThreadPoolExecutor(max_workers=workers()) as pool:
+        jobs = {name: pool.submit(protect, grade, measured, enabled=enabled, run=run)
+                for name, grade in filters.items()}
+        return {name: job.result() for name, job in jobs.items()}
+
+
 def generate(input_path: Path, output_root: Path, filters: Mapping[str, Grade], *,
              console: Console | None = None, cancel: threading.Event | None = None,
              recommended: dict[str, str] | None = None,
+             warnings: dict[str, str] | None = None, protection: bool = True,
              debug: NullDebug | None = None) -> Path:
     """Write `filtros/<name>/{1,2,3}.jpg` for every filter; returns the previews folder.
 
-    `recommended`, if given, is filled with the suggested filters and their reasons."""
+    `recommended`, if given, is filled with the suggested filters and their reasons, and
+    `warnings` with the filters that still clip much more than these frames. `protection=False`
+    renders the filters as written (`--sin-proteccion`)."""
     console = console or Console()
     cancel = cancel or threading.Event()
     target = preview_dir(input_path, output_root)
@@ -137,7 +155,7 @@ def generate(input_path: Path, output_root: Path, filters: Mapping[str, Grade], 
             frame = Path(tmp) / f"{index}.png"
             _extract(source, position, frame, cancel)
             frames.append(frame)
-        measured = measure_frames(frames) if any(
+        measured = measure_frames(frames) if protection or any(
             needs_measure(g) for g in filters.values()) else None
         suggested = recommend.recommend(recommend.analyze(frames, cancel), filters,
                                         debug)
@@ -147,10 +165,15 @@ def generate(input_path: Path, output_root: Path, filters: Mapping[str, Grade], 
         console.print(f"Generando vistas previas de {len(filters)} filtros en {target} ...")
         small = [_shrink(frame, cancel) for frame in frames]
         commands: list[tuple[list, bool]] = []
-        for name, grade in filters.items():
+        protected = _protect_all(filters, measured, protection, cancel)
+        notes = {name: result.warning for name, result in protected.items() if result.warning}
+        if warnings is not None:
+            warnings.update(notes)
+        for name, result in protected.items():
             folder = target / name
             folder.mkdir(parents=True, exist_ok=True)
-            graph = build_graph(for_still(grade), measured, vulkan=has_gpu)
+            graph = build_graph(for_still(result.grade), measured, vulkan=has_gpu,
+                                protect=protection)
             hardware, extra = ffmpeg_args(graph)
             chain = ["-vf", graph.chain] if graph.chain else []
             for index, frame in enumerate(small, 1):
@@ -160,7 +183,7 @@ def generate(input_path: Path, output_root: Path, filters: Mapping[str, Grade], 
                 commands.append((cmd, bool(hardware)))
         _render(commands, cancel)
     images = [f"{index}.jpg" for index in range(1, len(frames) + 1)]
-    page = preview_html.write_index(target, filters, images, suggested)
+    page = preview_html.write_index(target, filters, images, suggested, notes)
     debug.event("arranque", "vistas_s", time.monotonic() - started)
     debug.event("arranque", "vistas_en_paralelo", workers())
     console.print(f"Compáralos en el navegador: [link={page.as_uri()}]{page.as_uri()}[/link]")
@@ -169,7 +192,8 @@ def generate(input_path: Path, output_root: Path, filters: Mapping[str, Grade], 
 
 def choose(filters: Mapping[str, Grade], folder: Path, console: Console,
            ask: Callable[[str], str] = input,
-           recommended: Mapping[str, str] | None = None) -> str:
+           recommended: Mapping[str, str] | None = None,
+           warnings: Mapping[str, str] | None = None) -> str:
     """Numbered list; a number or a name picks a filter, Enter picks `normal`, else re-ask."""
     names = list(filters)
     console.print("\n[bold]Filtros disponibles[/bold]")
@@ -179,6 +203,9 @@ def choose(filters: Mapping[str, Grade], folder: Path, console: Console,
         if recommended and name in recommended:
             console.print(f"      ★ recomendado — {recommended[name]}",
                           style="bold yellow", highlight=False, markup=False)
+        if warnings and name in warnings:
+            console.print(f"      ⚠ en esta imagen {warnings[name]}",
+                          style="yellow", highlight=False, markup=False)
     console.print(f"\nMira las vistas previas en: {folder}")
     while True:
         answer = ask("Elige un número o un nombre (Enter = normal): ").strip()

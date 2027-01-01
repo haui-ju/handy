@@ -35,7 +35,7 @@ def test_list_media_skips_hidden_and_output(tmp_path):
         path.touch()
     found = list_media(tmp_path, tmp_path / "out")
     assert [(p.relative_to(tmp_path).as_posix(), kind) for p, kind in found] == [
-        ("a.jpg", "image"), ("b.mp4", "video"), ("sub/d.png", "image")]
+        ("a.jpg", "image"), ("b.mp4", "video")]
 
 
 def test_list_files_reads_one_level_of_the_given_formats(tmp_path):

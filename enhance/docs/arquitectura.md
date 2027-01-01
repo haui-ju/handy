@@ -6,7 +6,7 @@ se implementen en paralelo sin pisarse.
 
 ## Objetivo de la versión 1
 
-Mejorar la calidad de videos (y fotos, en el modo IA) **en la máquina local**, sin
+Mejorar la calidad de videos **en la máquina local**, sin
 servicios en la nube y sin GPU NVIDIA:
 
 | Modo | Herramienta | Qué hace | Costo |
@@ -24,8 +24,9 @@ python3 enhance.py doctor                      # revisa que todo esté listo
 python3 enhance.py <input> <output> [opciones]
 ```
 
-- `<input>`: un archivo o una carpeta (recursiva). Nunca se modifica.
-- `<output>`: siempre una carpeta. Dentro se crea `enhanced/` con las mismas subcarpetas.
+- `<input>`: un video o una carpeta; de la carpeta solo se leen los videos del primer nivel
+  (`formats.VIDEO_FORMATS`). Una imagen como entrada sale con código 2. Nunca se modifica.
+- `<output>`: siempre una carpeta. Dentro se crea `enhanced/` (sin subcarpetas).
 - Ctrl+C guarda el avance; repetir el mismo comando continúa.
 
 Opciones de la v1:
@@ -69,7 +70,7 @@ enhance/
 │   │   ├── tools.py            # localiza binarios y ejecuta procesos (cancelables)
 │   │   ├── probe.py            # ffprobe → MediaInfo
 │   │   ├── formats.py          # VIDEO_FORMATS e IMAGE_FORMATS: la única lista válida
-│   │   ├── media.py            # kind_of(path), list_files (un nivel) y list_media (recursivo)
+│   │   ├── media.py            # kind_of(path), list_files(entrada, formatos) y list_media, un solo nivel
 │   │   ├── debug.py            # colector de --debug
 │   │   ├── vulkan.py           # ¿ffmpeg puede abrir la GPU?
 │   │   ├── preview.py          # vistas previas y elección de filtro
@@ -370,7 +371,7 @@ trabajo intermedio se descarta.
 
 ```
 <output>/enhanced/
-├── <mismas subcarpetas>/<nombre>.mp4 | .png
+├── <nombre>.mp4
 ├── enhance.log          # una línea por archivo: estado, duración, resolución antes → después
 └── failed.md            # solo si hubo fallos: archivo y motivo
 <output>/.enhance/       # estado oculto; borrar al terminar si se quiere
@@ -461,6 +462,15 @@ Hallazgos de ffmpeg 9.1 que condicionan el diseño: `colorlevels` está roto en 
 `gbrp12le` (por eso se trabaja en 16 bits); `unsharp` desborda con núcleos grandes en formatos de
 10 bits (la claridad y la textura corren en `yuv444p` de 8 bits, solo luma, con 13x13 como máximo);
 `deflicker` deja negro un cuadro suelto; en `vignette` un ángulo mayor oscurece más.
+
+### Protección de luces y sombras (change `proteccion-luces`)
+
+`grading/protection.py`: `protect(grade, measured, *, enabled, run, debug) -> Protection` (`.grade` a
+renderizar, recortes, `.reduced`, `.warning`). Toda herramienta lo llama una vez por archivo y pasa
+`protect=enabled` a `build_graph` / `lut.prepare` / `Share`, que añaden la curva de hombro y pie
+(`mapping.PROTECTION_CURVE`) al final del bloque puntual. `Measured.sample` son los píxeles
+(256x256 por cuadro, vecino más próximo) sobre los que se mide; el límite es `WHITE_MARGIN` (1,5 puntos
+de casi blanco > 0,98) o `BLACK_MARGIN` (3 puntos de casi negro < 0,02) sobre el original. `--sin-proteccion` lo apaga.
 
 ### El filtro en dos fases (change `filtro-en-tramos`)
 

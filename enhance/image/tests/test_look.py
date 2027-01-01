@@ -1,6 +1,7 @@
 import numpy as np
 import pytest
 
+from enhance_shared.debug import NullDebug
 from enhance_shared.grading import DEFAULT_LUT_DIRS, FILTERS_DIR, load_filters
 from enhance_shared.testing import needs_ffmpeg
 from imager import look
@@ -18,7 +19,7 @@ def test_chain_is_moved_to_rgb():
 
 @pytest.mark.parametrize("name", sorted(FILTERS))
 def test_no_shipped_filter_goes_through_420(name):
-    chain = look.chain_for(FILTERS[name], gradient(64, 48))
+    chain, _ = look.chain_for(FILTERS[name], gradient(64, 48), protect=False, debug=NullDebug())
     assert "yuv420" not in chain
 
 
@@ -26,7 +27,7 @@ def test_no_shipped_filter_goes_through_420(name):
 @pytest.mark.parametrize("name", ["invierno", "cine", "bn-clasico"])
 def test_filter_runs_on_a_photo(name):
     rgb = gradient(96, 64)
-    chain = look.chain_for(FILTERS[name], rgb)
+    chain, _ = look.chain_for(FILTERS[name], rgb, protect=True, debug=NullDebug())
     out = look.apply(rgb, chain)
     assert out.shape == rgb.shape and not np.allclose(out, rgb)
 
@@ -34,5 +35,5 @@ def test_filter_runs_on_a_photo(name):
 @needs_ffmpeg
 def test_normal_filter_changes_nothing():
     rgb = gradient(32, 32)
-    chain = look.chain_for(FILTERS["normal"], rgb)
-    assert chain == "" and look.apply(rgb, chain) is rgb
+    chain, warning = look.chain_for(FILTERS["normal"], rgb, protect=True, debug=NullDebug())
+    assert chain == "" and warning == "" and look.apply(rgb, chain) is rgb

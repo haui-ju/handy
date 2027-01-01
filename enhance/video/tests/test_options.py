@@ -119,3 +119,25 @@ def test_zoom_cap_range_default_and_fingerprint() -> None:
     on = Options(stabilize="normal")
     assert on.fingerprint() != Options(stabilize="normal", stabilize_zoom_max=30).fingerprint()
     assert Options().fingerprint() == Options(stabilize_zoom_max=30).fingerprint()
+
+
+def test_sin_proteccion_changes_the_fingerprint_only_with_a_filter() -> None:
+    from enhance_shared.grading import Grade
+    from enhance_shared.grading.schema import Basic
+
+    assert Options(protect=False).fingerprint() == Options().fingerprint()
+    grade = Grade(name="x", basico=Basic(exposicion=1))
+    on = Options(filter_name="x", filter_grade=grade)
+    off = Options(filter_name="x", filter_grade=grade, protect=False)
+    assert on.fingerprint() != off.fingerprint()
+
+
+def test_sin_proteccion_flag() -> None:
+    from rich.console import Console
+
+    from enhancer import cli
+
+    parser = cli.build_parser()
+    for extra, expected in (([], True), (["--sin-proteccion"], False)):
+        parsed = parser.parse_args(["in.mp4", "out", *extra])
+        assert cli._options_from(parsed, Console()).protect is expected

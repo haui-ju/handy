@@ -82,7 +82,8 @@ def test_prepare_reuses_the_cache_and_skips_single_operations(tmp_path: Path) ->
     again = lut.prepare(GRADE, MEASURED, "all", tmp_path, run)
     assert first is not None and first == again and first.exists() and len(calls) == 1
     single = Grade(name="s", basico=Basic(exposicion=10))
-    assert lut.prepare(single, None, "all", tmp_path, run) is None and len(calls) == 1
+    assert lut.prepare(single, None, "all", tmp_path, run, protect=False) is None
+    assert len(calls) == 1
 
 
 def test_failed_bake_falls_back_to_the_live_chain(tmp_path: Path) -> None:

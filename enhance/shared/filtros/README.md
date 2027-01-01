@@ -33,7 +33,7 @@ editarlos no obliga a volver a procesar nada.
 | Campo | Rango | Efecto |
 |---|---|---|
 | `balance_blancos_auto` | true/false | Quita el tinte de las luces de interior. Se mide una vez por archivo (5 cuadros) y se aplica fijo, con tope de ±10 % por canal y al 60 % de la corrección, para que no parpadee ni pierda el ambiente. |
-| `niveles_auto` | true/false | Negros y blancos limpios, medidos una vez (percentiles 1 y 99, con tope para no estirar de más). |
+| `niveles_auto` | true/false | Negros y blancos limpios, medidos una vez (percentiles 1 y 99, dejando un pequeño margen hasta el negro y blanco puros, con tope para no estirar de más). |
 | `antiparpadeo` | true/false | Estabiliza el parpadeo de luces fluorescentes (solo video). |
 | `quitar_bloques` | false, `suave`, `fuerte` | Suaviza los cuadritos que dejan WhatsApp o Telegram. |
 | `tinte_sombras`, `tinte_luces` | -100 a 100 | Empuja solo las sombras o solo las luces hacia frío (-) o cálido (+). |
@@ -43,7 +43,7 @@ editarlos no obliga a volver a procesar nada.
 | Campo | Rango | Efecto |
 |---|---|---|
 | `exposicion` | -3 a 3 EV | Luz global. |
-| `contraste` | -100 a 100 | Separa (+) o aplana (-) claros y oscuros. |
+| `contraste` | -100 a 100 | Separa (+, con curva en S que no corta los extremos) o aplana (-) claros y oscuros. |
 | `iluminaciones` | -100 a 100 | Recupera (-) o aviva (+) las zonas claras. |
 | `sombras` | -100 a 100 | Abre (+) o cierra (-) las zonas oscuras. |
 | `blancos` | -100 a 100 | Blancos más brillantes (+) o suaves (-). |

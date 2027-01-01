@@ -43,6 +43,7 @@ class Options:
     debug: bool = False               # diagnostic file; implies log
     filter_name: str | None = None
     filter_grade: Grade | None = None
+    protect: bool = True              # highlight/shadow protection of the filter
 
     def __post_init__(self) -> None:
         if self.debug:
@@ -101,11 +102,12 @@ class Options:
         if not self.stabilize:
             del data["stabilize_zoom_max"]
         data["encoder"] = _effective_encoder(self)        # auto -> hw invalidates cpu results
-        for name in ("dry_run", "log", "debug", "filter_name", "filter_grade"):
+        for name in ("dry_run", "log", "debug", "filter_name", "filter_grade", "protect"):
             del data[name]
         if self.has_filter:
             assert self.filter_grade is not None
-            data["filter"] = [self.filter_name, fingerprint(self.filter_grade)]
+            data["filter"] = [self.filter_name, fingerprint(self.filter_grade),
+                              "protegido" if self.protect else "sin-proteccion"]
         for name in _ignored_fields(self.mode, self.model):
             del data[name]
         blob = json.dumps(data, sort_keys=True)

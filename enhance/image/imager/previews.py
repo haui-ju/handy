@@ -27,14 +27,16 @@ def _upright_copies(sources: list[Path], folder: Path) -> None:
 
 
 def ask(input_path: Path, output: Path, filters: FilterSet, console: Console, *,
-        debug: Debug | None = None,
+        protect: bool, debug: Debug | None = None,
         answer: Callable[[str], str] = input) -> str:
     """Write `<output>/filtros/`, show the recommendation and return the chosen filter name."""
     sources = list_files(input_path, IMAGE_FORMATS, output)[:SAMPLES]
     recommended: dict[str, str] = {}
+    warnings: dict[str, str] = {}
     with tempfile.TemporaryDirectory(prefix="enhance-photos-") as tmp:
         _upright_copies(sources, Path(tmp))
         folder = preview.generate(Path(tmp), output, filters.filters, console=console,
-                                  recommended=recommended, debug=debug or NullDebug())
+                                  recommended=recommended, warnings=warnings,
+                                  protection=protect, debug=debug or NullDebug())
     return preview.choose(filters.filters, folder, console, ask=answer,
-                          recommended=recommended)
+                          recommended=recommended, warnings=warnings)

@@ -74,9 +74,9 @@ def bake_command(chain: str, out: Path, level: int = LEVEL, *,
 
 
 def prepare(grade: Grade, measured: Measured | None, scope: str, workdir: Path, run: Run, *,
-            level: int = LEVEL) -> Path | None:
+            level: int = LEVEL, protect: bool = True) -> Path | None:
     """Baked HaldCLUT for the point-wise `scope` block ("pre", "post" or "all"), or None."""
-    ops = point_ops(grade, measured, scope)
+    ops = point_ops(grade, measured, scope, protect=protect)
     if len(ops) < MIN_OPS:
         return None
     chain = bake_chain(ops)

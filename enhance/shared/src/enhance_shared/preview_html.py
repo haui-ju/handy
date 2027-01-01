@@ -79,6 +79,10 @@ body.open .app { grid-template-columns: minmax(0, 1fr) 46%; }
   padding: 1px 7px; border-radius: 5px; background: #ffd54a; color: #000;
   font: 700 11px/18px var(--mono);
 }
+.cell em {
+  position: absolute; left: 6px; bottom: 6px; padding: 1px 7px; border-radius: 5px;
+  background: #ff8a3d; color: #000; font: normal 700 11px/18px var(--mono);
+}
 .recs { padding: 8px 16px; border-bottom: 1px solid var(--line); font-size: 13px; }
 .recs strong { color: #ffd54a; margin-right: 8px; }
 .recs span { margin-right: 16px; white-space: nowrap; }
@@ -183,10 +187,13 @@ refresh();
 
 
 def render(filters: Mapping[str, Grade], image_names: Sequence[str],
-           recommended: Mapping[str, str] | None = None) -> str:
+           recommended: Mapping[str, str] | None = None,
+           warnings: Mapping[str, str] | None = None) -> str:
     """Full HTML document: sticky header, mosaic of cells and a hidden viewer."""
     recommended = recommended or {}
-    cells = "\n".join(_cell(number, name, index, image, recommended.get(name))
+    warnings = warnings or {}
+    cells = "\n".join(_cell(number, name, index, image, recommended.get(name),
+                            warnings.get(name))
                       for number, name in enumerate(filters, 1)
                       for index, image in enumerate(image_names, 1))
     boxes = "\n".join(
@@ -238,20 +245,23 @@ def _note(filters: Mapping[str, Grade], recommended: Mapping[str, str]) -> str:
     return f'<div class="recs"><strong>★ Recomendados</strong>{items}</div>\n'
 
 
-def _cell(number: int, name: str, index: int, image: str, reason: str | None = None) -> str:
+def _cell(number: int, name: str, index: int, image: str, reason: str | None = None,
+          warning: str | None = None) -> str:
     folder = escape(name, quote=True)
     hint = f' title="{escape(reason, quote=True)}"' if reason else ""
     css = "cell rec" if reason else "cell"
+    badge = f"<em>⚠ {escape(warning)}</em>" if warning else ""
     return (
         f'<a class="{css}" href="{folder}/{escape(image, quote=True)}" target="_blank" '
         f'data-filter="{folder}" data-index="{index}" data-number="{number}"{hint}>'
         f'<img src="{folder}/{escape(image, quote=True)}" alt="{folder} · cuadro {index}" '
-        f'loading="lazy"><b>{number} {escape(name)}</b></a>')
+        f'loading="lazy"><b>{number} {escape(name)}</b>{badge}</a>')
 
 
 def write_index(folder: Path, filters: Mapping[str, Grade], image_names: Sequence[str],
-                recommended: Mapping[str, str] | None = None) -> Path:
+                recommended: Mapping[str, str] | None = None,
+                warnings: Mapping[str, str] | None = None) -> Path:
     """Write `index.html` into the previews folder and return its path."""
     path = folder / INDEX_NAME
-    path.write_text(render(filters, image_names, recommended), encoding="utf-8")
+    path.write_text(render(filters, image_names, recommended, warnings), encoding="utf-8")
     return path

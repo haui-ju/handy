@@ -114,10 +114,13 @@ def _process(job: Job, options: Options, networks: pipeline.Networks, report: _R
 def _filtered(rgb, original, options: Options, report: _Report, debug: NullDebug):
     assert options.filter_grade is not None
     with debug.timer("filtro", "filtro_s"):
-        chain = look.chain_for(options.filter_grade, original)
+        chain, warning = look.chain_for(options.filter_grade, original,
+                                        protect=options.protect, debug=debug)
         debug.event("filtro", "nombre", options.filter_name)
         debug.event("filtro", "cadena", chain or "(sin cambios)")
         report.say(f"aplicando filtro {options.filter_name}")
+        if warning:
+            report.say(f"aviso: el filtro {warning} en esta foto")
         return look.apply(rgb, chain, report.write)
 
 
