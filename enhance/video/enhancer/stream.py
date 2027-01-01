@@ -102,11 +102,14 @@ class Recipe:
     pre_denoise: bool = True                                    # temporal denoise before the AI
     ai_thresholds: tuple[float, float] = AI_STABLE_THRESHOLDS   # stabilizer of the AI output
     detail: float = 0.0                                         # source texture added back
+    # resampling of the stabilizer. Bilinear looks the same as bicubic when the AI sees a reduced
+    # input and costs about a third; at full input it softens what the AI sees (lab measurements)
+    stabilize_interpol: str = "bilinear"
 
 
 # `calidad` is for real footage: denoising and a strong stabilizer turned water, mist and skin
 # into smooth plastic.
-RECIPES = {"rapido": Recipe(), "calidad": Recipe(False, (0.012, 0.035), 0.8)}
+RECIPES = {"rapido": Recipe(), "calidad": Recipe(False, (0.012, 0.035), 0.8, "bicubic")}
 
 
 class StreamError(Exception):
@@ -1030,10 +1033,10 @@ def _segment(src: Path, chunk: Any, part: Path, info: MediaInfo, ctx: StageConte
         cwd = ctx.workdir / PARTS_DIR
         piece = stabilize.slice_trf(stabilizer.trf, cwd / f"c{first}.trf", plan,
                                     stabilizer.strength, stabilizer.total)
-        # bilinear looks the same as bicubic here and costs about a third (lab measurements)
-        steps.append(stabilize.chunk_filter(Path(piece.name), plan, stabilizer.strength,
-                                            stabilizer.zoom).replace("interpol=bicubic",
-                                                                     "interpol=bilinear"))
+        chain = stabilize.chunk_filter(Path(piece.name), plan, stabilizer.strength,
+                                       stabilizer.zoom)
+        steps.append(chain.replace("interpol=bicubic",
+                                   f"interpol={geo.recipe.stabilize_interpol}"))
         decode_first, wanted = plan.decode_first, plan.count
     if denoise:                                 # before the look: never smooths added grain
         steps.append(denoise)

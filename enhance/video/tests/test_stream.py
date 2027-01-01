@@ -175,6 +175,34 @@ def _strength():
     return stabilize.resolve("suave")
 
 
+@pytest.mark.parametrize(("model", "interpol"),
+                         [("rapido", "bilinear"), ("calidad", "bicubic")])
+def test_segment_stabilization_resamples_by_model(video_progressive, tmp_path, monkeypatch,
+                                                  model, interpol):
+    info = probe(video_progressive)
+    geo = stream.geometry(info.width, info.height, (info.width * 2, info.height * 2), 50,
+                          recipe=stream.RECIPES[model])
+    ctx = make_ctx(tmp_path, [], model=model)
+    (ctx.workdir / stream.PARTS_DIR).mkdir()
+    trf = tmp_path / "m.trf"
+    trf.write_text("VID.STAB 1\n" + "".join(
+        f"Frame {i} (List 0 [])\n" for i in range(1, 51)))
+    seen: list[str] = []
+
+    def attempt(src, tmp, geo, engine, ctx, rate, seek, wanted, steps, *args, **kwargs):
+        seen.extend(steps)
+        tmp.touch()
+        return stream.SegmentStats()
+
+    monkeypatch.setattr(stream, "_attempt", attempt)
+    stream._segment(video_progressive, frames.plan_chunks(info, 1.0)[0], tmp_path / "part.mp4",
+                    info, ctx, FakeEngine(*geo.ai_in[::-1]), geo, None, [],
+                    frames.Stabilizer(trf, _strength(), 0.0, 50), None, ctx.cancel,
+                    lambda n: None)
+    [transform] = [s for s in seen if s.startswith("vidstabtransform=")]
+    assert f":interpol={interpol}" in transform
+
+
 # --- segment plan (tramos-adaptativos) -----------------------------------------------------------
 @pytest.mark.parametrize(("duration", "count"),
                          [(2, 1), (5, 1), (7, 2), (12, 4), (15.7, 4), (56, 4), (61, 5),
