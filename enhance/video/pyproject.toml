@@ -1,9 +1,10 @@
 [project]
 name = "enhance-video"
 version = "0.1.0"
-description = "Local video and photo quality enhancer"
+description = "Local video quality enhancer"
 requires-python = ">=3.11"
 dependencies = [
+    "enhance-shared",
     "numpy>=2.4.6",
     "pyyaml>=6.0.5",
     "rich>=13",
@@ -19,6 +20,9 @@ openvino = ["openvino>=2026.1", "nncf>=3.0"]
 package = false
 default-groups = ["dev", "openvino"]
 
+[tool.uv.sources]
+enhance-shared = { workspace = true }
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"
@@ -33,3 +37,6 @@ target-version = "py311"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["enhancer", "enhance_shared", "tests"]

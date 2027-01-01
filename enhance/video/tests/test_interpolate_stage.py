@@ -4,7 +4,8 @@ from pathlib import Path
 
 import pytest
 
-from enhancer import frames, probe, tools
+from enhance_shared import probe, tools
+from enhancer import frames
 from enhancer.options import Options
 from enhancer.stages import interpolate as itp
 from enhancer.stages.base import StageContext

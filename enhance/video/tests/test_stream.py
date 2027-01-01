@@ -11,9 +11,10 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from enhancer import frames, stream, tools
+from enhance_shared import tools
+from enhance_shared.probe import MediaInfo, probe
+from enhancer import frames, stream
 from enhancer.options import Options
-from enhancer.probe import MediaInfo, probe
 from enhancer.stages.base import Progress, StageContext
 from enhancer.stages.upscale import engine_for
 
@@ -301,12 +302,12 @@ def test_stall_limit_never_exceeds_a_small_cap():
 
 
 def test_rapido_replaces_vulkan_filters_with_cpu_ones(tmp_path, monkeypatch):
-    from enhancer.grading import Grade, Share
-    from enhancer.grading.schema import Detail, NoiseReduction
+    from enhance_shared.grading import Grade, Share
+    from enhance_shared.grading.schema import Detail, NoiseReduction
     detail = Detail(reduccion_ruido=NoiseReduction(luminancia=15, color=15, calidad="alta"),
                     quitar_bandas=40)
     grade = dataclasses.replace(Grade(name="t"), detalle=detail)
-    monkeypatch.setattr("enhancer.vulkan.available", lambda: True)
+    monkeypatch.setattr("enhance_shared.vulkan.available", lambda: True)
     monkeypatch.setattr(stream.lut, "prepare", lambda *a, **k: None)
     base = make_ctx(tmp_path, [])
     ctx = dataclasses.replace(base, share=Share(grade, None, True, True))

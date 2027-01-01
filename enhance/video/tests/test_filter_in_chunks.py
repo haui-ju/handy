@@ -6,9 +6,10 @@ from pathlib import Path
 
 import numpy as np
 
-from enhancer import frames, probe
-from enhancer.grading import Grade, Measured, Share
-from enhancer.grading.schema import Basic, Correction
+from enhance_shared import probe
+from enhance_shared.grading import Grade, Measured, Share
+from enhance_shared.grading.schema import Basic, Correction
+from enhancer import frames
 from enhancer.options import Options
 from enhancer.stages import assign_filter
 from enhancer.stages.base import StageContext

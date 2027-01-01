@@ -13,9 +13,10 @@ from datetime import datetime
 from pathlib import Path
 from typing import TextIO
 
-from enhancer import doctor, encode, grading, stabilize, tools
+from enhance_shared import grading, tools
+from enhance_shared.probe import MediaInfo
+from enhancer import doctor, encode, stabilize
 from enhancer.options import Options
-from enhancer.probe import MediaInfo
 from enhancer.stages import interpolate, upscale
 from enhancer.stages.base import Progress
 

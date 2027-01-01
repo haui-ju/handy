@@ -20,7 +20,7 @@ from pathlib import Path
 
 import numpy as np
 
-from enhancer import tools
+from enhance_shared import tools
 
 DEFAULT_STRENGTH = "normal"
 TRF_NAME = "motion.trf"

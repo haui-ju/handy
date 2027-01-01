@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from enhancer import probe, tools
+from enhance_shared import probe, tools
 from enhancer.options import Options
 from enhancer.stages import upscale
 from enhancer.stages.base import StageContext

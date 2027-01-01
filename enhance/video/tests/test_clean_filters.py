@@ -3,8 +3,8 @@ from __future__ import annotations
 
 import pytest
 
+from enhance_shared.probe import MediaInfo
 from enhancer.options import Options
-from enhancer.probe import MediaInfo
 from enhancer.stages import build_chain
 from enhancer.stages.clean import PRESETS, CleanStage, build_filters
 

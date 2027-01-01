@@ -8,6 +8,7 @@ resolution-markers = [
 
 [manifest]
 members = [
+    "enhance-shared",
     "enhance-video",
 ]
 
@@ -30,10 +31,40 @@ wheels = [
 ]
 
 [[package]]
+name = "enhance-shared"
+version = "0.1.0"
+source = { editable = "shared" }
+dependencies = [
+    { name = "numpy" },
+    { name = "pyyaml" },
+    { name = "rich" },
+]
+
+[package.dev-dependencies]
+dev = [
+    { name = "pytest" },
+    { name = "ruff" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "numpy", specifier = ">=2.4.6" },
+    { name = "pyyaml", specifier = ">=6.0.5" },
+    { name = "rich", specifier = ">=13" },
+]
+
+[package.metadata.requires-dev]
+dev = [
+    { name = "pytest", specifier = ">=8" },
+    { name = "ruff" },
+]
+
+[[package]]
 name = "enhance-video"
 version = "0.1.0"
 source = { virtual = "video" }
 dependencies = [
+    { name = "enhance-shared" },
     { name = "numpy" },
     { name = "pyyaml" },
     { name = "rich" },
@@ -51,6 +82,7 @@ openvino = [
 
 [package.metadata]
 requires-dist = [
+    { name = "enhance-shared", editable = "shared" },
     { name = "numpy", specifier = ">=2.4.6" },
     { name = "pyyaml", specifier = ">=6.0.5" },
     { name = "rich", specifier = ">=13" },

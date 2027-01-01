@@ -4,8 +4,8 @@ from __future__ import annotations
 from collections.abc import Callable
 from pathlib import Path
 
-from enhancer import encode, tools, vulkan
-from enhancer.grading import (
+from enhance_shared import tools, vulkan
+from enhance_shared.grading import (
     Grade,
     Graph,
     Measured,
@@ -14,9 +14,11 @@ from enhancer.grading import (
     for_still,
     lut,
     measure,
+    needs_measure,
 )
+from enhance_shared.probe import MediaInfo
+from enhancer import encode
 from enhancer.options import Options
-from enhancer.probe import MediaInfo
 from enhancer.stages.base import Progress, StageContext
 
 STEP_MEASURE = "midiendo color"
@@ -30,11 +32,6 @@ IMAGE_COST = 1.0
 ABSORBED_COST = 0.3         # extra per video second when the grade rides an existing encode
 EXTRA_COSTS = {"denoise_fast": 0.3, "denoise_high": 6.0, "clarity": 0.8, "lut": 0.6,
                "deband": 0.4, "measure": 2.0}
-
-
-def needs_measure(grade: Grade) -> bool:
-    """Automatic white balance / levels need a one-time measurement of the file."""
-    return grade.correccion.balance_blancos_auto or grade.correccion.niveles_auto
 
 
 def absorbed_weight(info: MediaInfo, options: Options) -> float:

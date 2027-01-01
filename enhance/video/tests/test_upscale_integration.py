@@ -3,7 +3,7 @@ import threading
 
 import pytest
 
-from enhancer import probe, tools
+from enhance_shared import probe, tools
 from enhancer.options import Options
 from enhancer.stages.base import StageContext
 from enhancer.stages.upscale import UpscaleStage

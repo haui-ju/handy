@@ -5,10 +5,11 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from enhancer import encode, stabilize, tools, vulkan
-from enhancer.grading import build_share, ffmpeg_args, lut, share_scope
+from enhance_shared import tools, vulkan
+from enhance_shared.grading import build_share, ffmpeg_args, lut, share_scope
+from enhance_shared.probe import MediaInfo
+from enhancer import encode, stabilize
 from enhancer.options import Options
-from enhancer.probe import MediaInfo
 from enhancer.stages.base import Progress, StageContext, report_stabilization
 
 DEINTERLACE = "bwdif=mode=send_frame"

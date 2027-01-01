@@ -6,8 +6,8 @@ import json
 from dataclasses import asdict, dataclass
 from typing import Literal
 
+from enhance_shared.grading import NORMAL, Grade, fingerprint, is_identity
 from enhancer import stabilize as stab
-from enhancer.grading import NORMAL, Grade, fingerprint, is_identity
 
 MODES = ("clean", "ai")
 PRESETS = ("light", "medium", "strong")

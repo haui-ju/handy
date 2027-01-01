@@ -1,7 +1,7 @@
 """Environment diagnosis: what is installed, how to fix what is not, and which modes can run.
 
 Every check is an independent function returning a CheckResult; a broken check never hides
-the others. External processes are launched only through `enhancer.tools`.
+the others. External processes are launched only through `enhance_shared.tools`.
 """
 from __future__ import annotations
 
@@ -17,7 +17,8 @@ from typing import Literal
 from rich.console import Console
 from rich.table import Table
 
-from enhancer import calibration, encode, tools
+from enhance_shared import tools
+from enhancer import calibration, encode
 
 Status = Literal["ok", "warn", "fail"]
 

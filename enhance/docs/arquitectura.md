@@ -47,7 +47,8 @@ Opciones de la v1:
 
 `enhance/` es un contenedor: cada herramienta vive en su carpeta y comparten `vendor/`, el
 instalador y el entorno de Python (workspace de uv con raíz en `enhance/`; un `.venv` y un
-`uv.lock`).
+`uv.lock`). `shared/` es el paquete `enhance-shared` (se importa como
+`enhance_shared`), instalado en modo editable.
 
 ```
 enhance/
@@ -56,19 +57,35 @@ enhance/
 ├── uv.lock
 ├── README.md               # guía de uso en español
 ├── docs/arquitectura.md    # este documento
+├── openspec/, lab/
 ├── vendor/                 # ignorado por git; lo llena install.sh
 │   ├── video/              # bin/ y models/{realesrgan,rife,openvino}
 │   └── luts/               # películas (rawtherapee/), compartidas
+├── shared/                 # común a las herramientas
+│   ├── pyproject.toml      # paquete enhance-shared (comando enhance-editor)
+│   ├── src/enhance_shared/
+│   │   ├── tools.py            # localiza binarios y ejecuta procesos (cancelables)
+│   │   ├── probe.py            # ffprobe → MediaInfo
+│   │   ├── formats.py          # VIDEO_FORMATS e IMAGE_FORMATS: la única lista válida
+│   │   ├── media.py            # kind_of(path), list_media (recursivo)
+│   │   ├── debug.py            # colector de --debug
+│   │   ├── vulkan.py           # ¿ffmpeg puede abrir la GPU?
+│   │   ├── preview.py          # vistas previas y elección de filtro
+│   │   ├── preview_html.py     # página de las vistas previas
+│   │   ├── grading/            # filtros (ver "Filtros")
+│   │   ├── editor/             # servidor y render del editor visual
+│   │   └── testing.py          # medios sintéticos para los tests de todos los paquetes
+│   ├── filtros/            # filtros YAML
+│   ├── tools/html/         # interfaz del editor
+│   └── tests/
 └── video/                  # herramienta de video; desde aquí `uv run enhance.py`
-    ├── enhance.py              # punto de entrada: solo llama a enhancer.cli.main()
-    ├── pyproject.toml          # config de pytest y ruff (no se empaqueta)
+    ├── enhance.py          # punto de entrada: solo llama a enhancer.cli.main()
+    ├── pyproject.toml      # paquete enhance-video: dependencias, pytest y ruff
     ├── enhancer/
     │   ├── __init__.py
-    │   ├── cli.py              # argparse → Options; subcomando doctor; arranca runner
+    │   ├── cli.py              # argparse → Options; subcomandos; arranca runner
     │   ├── options.py          # dataclass Options (inmutable) + validación
-    │   ├── discovery.py        # encuentra medios y arma Jobs con su ruta de salida
-    │   ├── probe.py            # ffprobe → MediaInfo
-    │   ├── tools.py            # localiza binarios y ejecuta procesos (cancelables)
+    │   ├── discovery.py        # arma Jobs con su ruta de salida (usa enhance_shared.media)
     │   ├── state.py            # diario de avance para continuar tras Ctrl+C
     │   ├── runner.py           # recorre Jobs, arma la cadena de etapas, maneja errores
     │   ├── ui.py               # pantalla rich (progreso, activos, listos)
@@ -87,7 +104,13 @@ enhance/
     └── tests/
 ```
 
+Dependencias: `video` importa de `enhance_shared`; `shared` nunca importa de una
+herramienta.
+
 ## Dueños por change
+
+Rutas de módulos relativas a `enhance/video/`, como estaban al implementarse; `tools.py`,
+`probe.py`, `debug.py` y `grading/` viven hoy en `shared/src/enhance_shared/`.
 
 | Change | Módulos que crea | Depende de | Ola |
 |---|---|---|---|
@@ -147,7 +170,7 @@ def probe(path: Path) -> MediaInfo   # lanza ProbeError si ffprobe no puede leer
 ### `tools.py`
 
 ```python
-VENDOR = Path(__file__).resolve().parents[2] / "vendor"   # enhance/vendor
+VENDOR = Path(__file__).resolve().parents[3] / "vendor"   # enhance/vendor
 
 class ToolMissing(Exception): ...     # mensaje en español con cómo instalarlo
 class ToolFailed(Exception): ...      # incluye comando, código de salida y la cola de stderr
@@ -350,7 +373,7 @@ trabajo intermedio se descarta.
 
 ## Diagnóstico (`--debug`, change `modo-debug`)
 
-`enhancer/debug.py` escribe `<nombre>.debug.log` junto al resultado (`--debug` implica `--log` y no
+`enhance_shared/debug.py` escribe `<nombre>.debug.log` junto al resultado (`--debug` implica `--log` y no
 entra en la huella). Cada change agrega sus datos al colector que ya recibe, `StageContext.debug`
 (un `NullDebug` sin costo cuando la bandera está apagada):
 
@@ -377,7 +400,7 @@ encuentra en caché; `wait_model` evita compilar dos veces a la vez.
 
 ## Filtros (grading)
 
-Paquete `enhancer/grading/` (change `filtros`). Filtros YAML en `enhance/filtros/`, controles de
+Paquete `enhance_shared/grading/` (change `filtros`). Filtros YAML en `enhance/shared/filtros/`, controles de
 Lightroom en español, traducidos a un único filtergraph de ffmpeg usado igual para vistas previas y
 video.
 

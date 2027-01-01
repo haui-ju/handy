@@ -7,11 +7,11 @@ from pathlib import Path
 import pytest
 from rich.console import Console
 
+from enhance_shared.probe import MediaInfo
 from enhancer import benchmark, calibration, cli, doctor
 from enhancer.benchmark import Trial
 from enhancer.calibration import GpuConfig
 from enhancer.options import Options
-from enhancer.probe import MediaInfo
 from enhancer.stages import interpolate, upscale
 
 DEFAULT = GpuConfig("1:2:2", "0")

@@ -7,8 +7,8 @@ from __future__ import annotations
 
 import importlib
 
+from enhance_shared.probe import MediaInfo
 from enhancer.options import Options
-from enhancer.probe import MediaInfo
 from enhancer.stages.base import Stage
 
 PACKAGE = "enhancer.stages"

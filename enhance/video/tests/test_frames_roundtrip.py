@@ -1,7 +1,8 @@
 import threading
 from pathlib import Path
 
-from enhancer import frames, probe
+from enhance_shared import probe
+from enhancer import frames
 from enhancer.options import Options
 from enhancer.stages.base import StageContext
 from tests.conftest import needs_ffmpeg

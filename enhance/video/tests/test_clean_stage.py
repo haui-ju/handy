@@ -8,9 +8,9 @@ from pathlib import Path
 
 import pytest
 
-from enhancer import tools
+from enhance_shared import tools
+from enhance_shared.probe import MediaInfo, probe
 from enhancer.options import Options
-from enhancer.probe import MediaInfo, probe
 from enhancer.stages.base import StageContext
 from enhancer.stages.clean import TRF_NAME, CleanStage, StabilizeUnavailable
 from tests.conftest import needs_ffmpeg

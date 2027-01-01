@@ -2,8 +2,8 @@ from dataclasses import replace
 
 import pytest
 
+from enhance_shared.probe import MediaInfo
 from enhancer.options import Options
-from enhancer.probe import MediaInfo
 from enhancer.stages.upscale import UpscaleStage, effective_scale, output_size
 
 

@@ -10,11 +10,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol
 
-from enhancer import encode, stabilize, tools
-from enhancer.debug import NullDebug
-from enhancer.grading import Share
+from enhance_shared import tools
+from enhance_shared.debug import NullDebug
+from enhance_shared.grading import Share
+from enhance_shared.probe import MediaInfo
+from enhancer import encode, stabilize
 from enhancer.options import Options
-from enhancer.probe import MediaInfo
 from enhancer.stabilize import MotionStats
 
 if TYPE_CHECKING:

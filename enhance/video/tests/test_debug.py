@@ -6,12 +6,12 @@ import threading
 import pytest
 from rich.console import Console
 
-from enhancer import debug as dbg
+from enhance_shared import debug as dbg
+from enhance_shared.grading.recommend import Metrics, recommend
+from enhance_shared.probe import probe
 from enhancer import doctor, runlog, stream
 from enhancer.cli import _options_from, build_parser
-from enhancer.grading.recommend import Metrics, recommend
 from enhancer.options import Options
-from enhancer.probe import probe
 from enhancer.runner import run_batch
 from enhancer.stages.base import StageContext
 from tests.fakes import FakeStage, NullUI

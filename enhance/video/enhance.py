@@ -12,6 +12,8 @@ def _guard_dependencies() -> None:
     """
     try:
         import rich  # noqa: F401
+
+        import enhance_shared  # noqa: F401
     except ImportError:
         args = " ".join(sys.argv[1:]) or "..."
         sys.stderr.write(

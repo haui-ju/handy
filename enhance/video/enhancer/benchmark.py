@@ -19,7 +19,8 @@ from pathlib import Path
 from rich.console import Console
 from rich.table import Table
 
-from enhancer import calibration, doctor, frames, tools
+from enhance_shared import tools
+from enhancer import calibration, doctor, frames
 from enhancer.calibration import GpuConfig
 from enhancer.stages import interpolate, upscale
 
@@ -132,7 +133,7 @@ def _extract(video: Path | None, count: int, out_dir: Path, cancel: threading.Ev
 
 
 def _middle(video: Path, cancel: threading.Event) -> float:
-    from enhancer.probe import probe
+    from enhance_shared.probe import probe
     info = probe(video)
     return max(0.0, (info.duration or 0.0) / 2 - 1.0)
 

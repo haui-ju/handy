@@ -2,8 +2,8 @@ from dataclasses import replace
 
 import pytest
 
+from enhance_shared.probe import MediaInfo
 from enhancer.frames import Chunk, frame_span, plan_chunks, rate
-from enhancer.probe import MediaInfo
 
 
 def info(duration: float, fps: float = 30.0) -> MediaInfo:

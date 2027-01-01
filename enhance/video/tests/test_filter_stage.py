@@ -8,10 +8,10 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from enhancer import vulkan
-from enhancer.grading import DEFAULT_LUT_DIRS, FILTERS_DIR, load_filters
+from enhance_shared import vulkan
+from enhance_shared.grading import DEFAULT_LUT_DIRS, FILTERS_DIR, load_filters
+from enhance_shared.probe import probe
 from enhancer.options import Options
-from enhancer.probe import probe
 from enhancer.stages.base import StageContext
 from enhancer.stages.filter import STEP_APPLY, STEP_MEASURE, FilterStage
 from tests.conftest import needs_ffmpeg
@@ -83,8 +83,8 @@ def test_invierno_is_brighter_and_cooler(ramp, tmp_path):
 
 
 def test_realce_raises_edge_energy(video_progressive, tmp_path):
-    from enhancer.grading import Grade
-    from enhancer.grading.schema import Detail, Sharpen
+    from enhance_shared.grading import Grade
+    from enhance_shared.grading.schema import Detail, Sharpen
     sharp = Grade(name="realce", detalle=Detail(enfoque=Sharpen(cantidad=150)))
     opts = Options(filter_name="realce", filter_grade=sharp)
     dst, _ = run_stage(video_progressive, tmp_path, opts, ".mp4")
@@ -99,7 +99,7 @@ def test_photo_is_written_as_png(image_png, tmp_path):
 
 
 def test_normal_is_skipped():
-    from enhancer.grading import Grade
+    from enhance_shared.grading import Grade
     info = probe_placeholder()
     normal = Options(filter_name="normal", filter_grade=Grade(name="normal"))
     assert FilterStage().skip_reason(info, normal) == "sin filtro"
@@ -108,15 +108,15 @@ def test_normal_is_skipped():
 
 
 def probe_placeholder():
-    from enhancer.probe import MediaInfo
+    from enhance_shared.probe import MediaInfo
     return MediaInfo("video", 1920, 1080, 10.0, 30.0, 300, False, True, "aac", 0)
 
 
 def test_weight_grows_with_duration_and_expensive_controls():
     from dataclasses import replace
 
-    from enhancer.grading import Grade
-    from enhancer.grading.schema import Detail, NoiseReduction
+    from enhance_shared.grading import Grade
+    from enhance_shared.grading.schema import Detail, NoiseReduction
     info = probe_placeholder()
     stage = FilterStage()
     longer = replace(info, duration=20.0)

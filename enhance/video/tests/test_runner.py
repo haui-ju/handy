@@ -134,7 +134,7 @@ def test_corrupt_video_fails_and_batch_continues(tree, tmp_path, corrupt_video):
 
 
 def test_missing_tool_aborts_without_marking_failed(tree, tmp_path, monkeypatch):
-    from enhancer import tools
+    from enhance_shared import tools
 
     def no_ffmpeg(name):
         raise tools.ToolMissing("falta ffmpeg")
@@ -207,7 +207,7 @@ class TestEta:
 def test_sigint_sets_cancel_event_and_restores_handler(tree, tmp_path):
     import signal
 
-    from enhancer.tools import Cancelled
+    from enhance_shared.tools import Cancelled
 
     class SigintStage(FakeStage):
         def run(self, src, dst, info, ctx):
@@ -291,9 +291,9 @@ def test_runner_gives_the_screen_file_meta_and_progress_events(tree, tmp_path):
 def test_clean_mode_with_filter_processes_photos_too(tmp_path, video_progressive, image_png,
                                                      monkeypatch):
     """A mixed folder in clean mode with a filter: videos get clean + filter, photos the filter."""
-    from enhancer import vulkan
-    from enhancer.grading import DEFAULT_LUT_DIRS, FILTERS_DIR, load_filters
-    from enhancer.probe import probe
+    from enhance_shared import vulkan
+    from enhance_shared.grading import DEFAULT_LUT_DIRS, FILTERS_DIR, load_filters
+    from enhance_shared.probe import probe
     monkeypatch.setattr(vulkan, "available", lambda: False)
     src = tmp_path / "in"
     src.mkdir()

@@ -1,8 +1,8 @@
 import pytest
 
+from enhance_shared.probe import MediaInfo
 from enhancer import frames
 from enhancer.options import Options
-from enhancer.probe import MediaInfo
 from enhancer.stages import interpolate as itp
 
 

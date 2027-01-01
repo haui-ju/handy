@@ -12,9 +12,10 @@ from pathlib import Path
 
 from rich.console import Console
 
-from enhancer import encode, prefetch, preview, stabilize, tools
-from enhancer.debug import Debug, NullDebug
-from enhancer.grading import DEFAULT_LUT_DIRS, FILTERS_DIR, FilterSet, Grade, load_filters
+from enhance_shared import preview, tools
+from enhance_shared.debug import Debug, NullDebug
+from enhance_shared.grading import DEFAULT_LUT_DIRS, FILTERS_DIR, FilterSet, Grade, load_filters
+from enhancer import encode, prefetch, stabilize
 from enhancer.options import Options, OptionsError
 from enhancer.runner import run_batch
 
@@ -46,7 +47,7 @@ class SpanishParser(argparse.ArgumentParser):
 
 
 def _filters_epilog(filters: FilterSet) -> str:
-    lines = ["filtros disponibles (carpeta filtros/, puedes crear los tuyos):"]
+    lines = ["filtros disponibles (carpeta ../shared/filtros/, puedes crear los tuyos):"]
     lines += [f"  {name:<16} {grade.description}" for name, grade in filters.filters.items()]
     lines += [f"  (con error) {message}" for message in filters.errors.values()]
     return "\n".join(lines)
@@ -307,7 +308,7 @@ def _editor(args: list[str], console: Console) -> int:
     if path is not None and not path.is_file():
         console.print(f"[red]Error:[/red] no existe el archivo: {path}")
         return EXIT_USAGE
-    from enhancer.editor.server import serve
+    from enhance_shared.editor.server import serve
     return serve(path, console=console)
 
 

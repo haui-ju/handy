@@ -49,13 +49,13 @@ def test_fingerprint_ignores_log():
 
 
 def _grade(**basico):
-    from enhancer.grading import Grade
-    from enhancer.grading.schema import Basic
+    from enhance_shared.grading import Grade
+    from enhance_shared.grading.schema import Basic
     return Grade(name="x", basico=Basic(**basico))
 
 
 def test_normal_filter_is_no_filter():
-    from enhancer.grading import Grade
+    from enhance_shared.grading import Grade
     normal = Options(filter_name="normal", filter_grade=Grade(name="normal"))
     assert not normal.has_filter
     assert normal.fingerprint() == Options().fingerprint()

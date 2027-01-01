@@ -2,7 +2,8 @@ import threading
 
 import pytest
 
-from enhancer import frames, probe, tools
+from enhance_shared import probe, tools
+from enhancer import frames
 from tests.conftest import needs_ffmpeg
 from tests.test_frames_roundtrip import copy_transform, make_ctx
 

@@ -15,10 +15,11 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from enhancer import stabilize, tools
-from enhancer.debug import NullDebug
+from enhance_shared import tools
+from enhance_shared.debug import NullDebug
+from enhance_shared.probe import MediaInfo
+from enhancer import stabilize
 from enhancer.options import Options
-from enhancer.probe import MediaInfo
 from enhancer.stages.base import Progress, StageContext
 
 POLL = 0.2

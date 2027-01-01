@@ -28,8 +28,8 @@ def test_chain_order(monkeypatch, options, expected):
 
 
 def test_filter_goes_between_clean_or_upscale_and_interpolate(monkeypatch):
-    from enhancer.grading import Grade
-    from enhancer.grading.schema import Basic
+    from enhance_shared.grading import Grade
+    from enhance_shared.grading.schema import Basic
     fake_modules(monkeypatch, "clean", "upscale", "filter", "interpolate")
     grade = Grade(name="x", basico=Basic(sombras=20))
     for mode, first in (("clean", "clean"), ("ai", "upscale")):

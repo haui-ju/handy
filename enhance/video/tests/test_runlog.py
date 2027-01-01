@@ -2,9 +2,9 @@ from datetime import datetime
 
 import pytest
 
+from enhance_shared.probe import MediaInfo
 from enhancer import runlog
 from enhancer.options import Options
-from enhancer.probe import MediaInfo
 from enhancer.runlog import MediaFacts, Outcome, RunLog
 from enhancer.stages.base import Progress
 
@@ -150,8 +150,8 @@ def test_a_failing_probe_becomes_text_not_an_exception(monkeypatch):
 
 
 def test_header_shows_only_options_of_the_mode_plus_filter_and_hash():
-    from enhancer.grading import Grade, fingerprint
-    from enhancer.grading.schema import Basic
+    from enhance_shared.grading import Grade, fingerprint
+    from enhance_shared.grading.schema import Basic
 
     grade = Grade(name="pelicula-fria", basico=Basic(contraste=10))
     ai = runlog.options_lines(Options(mode="ai", filter_name="pelicula-fria", filter_grade=grade))

@@ -6,9 +6,9 @@ import threading
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
-from enhancer import tools
+from enhance_shared import tools
+from enhance_shared.probe import MediaInfo
 from enhancer.options import Options
-from enhancer.probe import MediaInfo
 
 COPYABLE_AUDIO = frozenset({"aac", "mp3", "ac3", "eac3", "opus", "alac"})
 VAAPI_DEVICE = "/dev/dri/renderD128"

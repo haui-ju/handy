@@ -41,9 +41,10 @@ from typing import Any, Protocol
 
 import numpy as np
 
-from enhancer import calibration, encode, frames, interpolation, stabilize, tools
-from enhancer.grading import Graph, Share, build_share, ffmpeg_args, lut, mapping, share_scope
-from enhancer.probe import MediaInfo
+from enhance_shared import tools
+from enhance_shared.grading import Graph, Share, build_share, ffmpeg_args, lut, mapping, share_scope
+from enhance_shared.probe import MediaInfo
+from enhancer import calibration, encode, frames, interpolation, stabilize
 from enhancer.stages.base import FALLBACK_NOTE, Progress, StageContext
 
 SEGMENT_SECONDS = 15.0            # longest segment

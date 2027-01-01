@@ -5,9 +5,10 @@ from pathlib import Path
 
 import pytest
 
-from enhancer import encode, tools
+from enhance_shared import tools
+from enhance_shared.probe import MediaInfo
+from enhancer import encode
 from enhancer.options import Options
-from enhancer.probe import MediaInfo
 
 
 def info(audio: str | None) -> MediaInfo:

@@ -6,8 +6,9 @@ import threading
 
 import pytest
 
-from enhancer import cli, prefetch, stabilize, tools
-from enhancer.debug import Debug
+from enhance_shared import tools
+from enhance_shared.debug import Debug
+from enhancer import cli, prefetch, stabilize
 from enhancer.options import Options
 from enhancer.stages.base import StageContext
 from tests.conftest import needs_ffmpeg

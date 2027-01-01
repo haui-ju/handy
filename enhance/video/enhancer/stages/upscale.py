@@ -7,9 +7,10 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from enhancer import calibration, frames, tools
+from enhance_shared import tools
+from enhance_shared.probe import MediaInfo
+from enhancer import calibration, frames
 from enhancer.options import Options
-from enhancer.probe import MediaInfo
 from enhancer.stages.base import Progress, StageContext
 
 BINARY = "realesrgan-ncnn-vulkan"

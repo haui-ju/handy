@@ -6,7 +6,8 @@ Mejora videos (y fotos, en modo `ai`) en tu máquina: sin nube y sin GPU NVIDIA.
 
 ```
 enhance/
-├── video/      herramienta de video (enhance.py, enhancer/, filtros/, tools/html/, tests/)
+├── video/      herramienta de video (enhance.py, enhancer/, tests/)
+├── shared/     paquete común: filtros/ (YAML), editor (tools/html/), vistas previas y utilidades
 ├── vendor/     video/ (binarios y modelos), luts/ (compartidos)
 ├── install.sh  instalador único
 ├── docs/, openspec/, lab/
@@ -40,7 +41,7 @@ Códigos de salida: `0` bien, `1` hubo archivos fallidos, `2` argumentos inváli
 | `--ia-entrada <n>` | 50–100 | `60` (`rapido`), `100` (`calidad`) | `rapido` y `calidad`: porcentaje de la resolución de entrada que ve la IA. Más = más detalle y más lento |
 | `--ia-mezcla <n>` | 0–100 | `50` (`rapido`), `80` (`calidad`), `85` (fotos) | Cuánto pesa la IA frente al escalado normal. Menos = más natural, más = más detalle (y más aspecto de pintura) |
 | `--fps <n>` | entero (máx. 120) | sin cambio | Opcional y costoso: interpola cuadros con RIFE, con cualquier modo (`rapido` interpola cada tramo a la resolución original, antes de la IA; `--dry-run` dice cuánto suma). Se omite si ya tiene `n` fps o más |
-| `--filtro [<nombre>]` | un filtro de `filtros/` | sin filtro | Look de color. Sin valor: crea vistas previas y te deja elegir. `normal` = sin cambios |
+| `--filtro [<nombre>]` | un filtro de `shared/filtros/` | sin filtro | Look de color. Sin valor: crea vistas previas y te deja elegir. `normal` = sin cambios |
 | `--crf <n>` | 0–51 | `18` | Calidad del encode final (menor es mejor y pesa más) |
 | `--codificador <m>` | `auto`, `hw`, `cpu` | `auto` | Encode final: `hw` = GPU Intel (`hevc_vaapi`, ~20x más rápido), `cpu` = `libx265`; `auto` usa hardware si funciona y si no CPU |
 | `--log` | bandera | apagado | Escribe `<nombre>.log` junto a cada resultado: tiempos, comandos y resumen |
@@ -68,7 +69,7 @@ Filtros (en el orden de la lista; el orden es por familia y de más suave a más
 | suave / estilizada | `mate-pastel`, `neon-noche` |
 | blanco y negro | `bn-clasico`, `bn-contraste`, `bn-dramatico` |
 
-`*` usa un LUT de película: necesita `./install.sh --luts` (sin él se avisa y los demás funcionan). Tus filtros propios son YAML en `filtros/` (formato en [filtros/README.md](video/filtros/README.md)).
+`*` usa un LUT de película: necesita `./install.sh --luts` (sin él se avisa y los demás funcionan). Tus filtros propios son YAML en `shared/filtros/` (formato en [shared/filtros/README.md](shared/filtros/README.md)).
 
 Subcomandos:
 
@@ -296,7 +297,7 @@ Archivo: `~/.config/enhance/calibracion.json` (respeta `XDG_CONFIG_HOME`; `ENHAN
 
 ### Editor de filtros
 
-`enhance.py editor` levanta un servidor local (solo 127.0.0.1) y una página. La vista previa la renderiza el servidor con **el mismo motor** que procesa los videos, sobre una versión de ~1080 px: lo que ves es lo que obtienes (WYSIWYG). Incluye curvas gráficas, selectores con miniaturas (`POST /api/thumbs`), zoom y divisor antes/después.
+`enhance.py editor` (o el comando propio `uv run enhance-editor [imagen-o-video]`) levanta un servidor local (solo 127.0.0.1) y una página. La vista previa la renderiza el servidor con **el mismo motor** que procesa los videos, sobre una versión de ~1080 px: lo que ves es lo que obtienes (WYSIWYG). Incluye curvas gráficas, selectores con miniaturas (`POST /api/thumbs`), zoom y divisor antes/después.
 
 Reproducción de 5 s: tú eliges dónde empieza, no dónde termina. Si no quedan 5 s, la ventana se corre hacia atrás para terminar en el final y el cursor salta al nuevo inicio:
 
@@ -304,17 +305,17 @@ Reproducción de 5 s: tú eliges dónde empieza, no dónde termina. Si no quedan
  video de 11 s, cursor en 10 s:  quedan 1 s  →  se reproduce 6 → 11 (5 s) y el cursor pasa a 6
 ```
 
-El clip usa ~540 px y no lleva audio. Cambiar un control lo deja desactualizado; se regenera con ▶. Guardar valida con el mismo esquema y escribe `filtros/<nombre>.yaml` con comentarios de rango. Detalle en [tools/html/README.md](video/tools/html/README.md).
+El clip usa ~540 px y no lleva audio. Cambiar un control lo deja desactualizado; se regenera con ▶. Guardar valida con el mismo esquema y escribe `shared/filtros/<nombre>.yaml` con comentarios de rango. Detalle en [shared/tools/html/README.md](shared/tools/html/README.md).
 
 ### Mapa del código
 
-Rutas relativas a `video/`; `install.sh` y `vendor/` están en `enhance/`.
+`video/` es la herramienta de video:
 
 ```
 enhance.py                  punto de entrada → enhancer.cli.main()
 enhancer/
 ├── cli.py, options.py      argumentos → Options (inmutable, con huella)
-├── discovery.py, probe.py  encuentra medios; ffprobe → MediaInfo
+├── discovery.py            arma los trabajos y sus rutas de salida
 ├── runner.py, state.py     recorre archivos y arma la cadena; diario para continuar
 ├── stages/
 │   ├── clean.py            limpieza ffmpeg (una pasada)
@@ -322,20 +323,33 @@ enhancer/
 │   ├── interpolate.py      RIFE
 │   └── filter.py           filtro de color cuando no hay otra etapa
 ├── frames.py               extraer y armar cuadros por tramos (CHUNK_SECONDS)
-├── grading/                filtros: schema.py (YAML), mapping.py, graph.py (pre/post), analysis.py (medir color)
-├── editor/                 servidor y render del editor visual
 ├── encode.py               encode HEVC final y mux de audio
-├── stabilize.py            estabilización (módulo listo, sin conectar)
+├── stabilize.py            estabilización (libvidstab)
 ├── calibration.py, benchmark.py   velocidades aprendidas y ajuste de GPU
 ├── runlog.py, ui.py        --log y pantalla/resumen con rich
-└── doctor.py, vulkan.py    diagnóstico y GPU
+└── doctor.py               diagnóstico
+```
+
+`shared/` es el paquete `enhance_shared`, común a las herramientas:
+
+```
+src/enhance_shared/
+├── grading/                filtros: schema.py (YAML), mapping.py, graph.py (pre/post), analysis.py (medir color)
+├── editor/                 servidor y render del editor visual
+├── preview.py, preview_html.py   vistas previas de filtros
+├── tools.py                ejecución de procesos y binarios de vendor/
+├── probe.py                ffprobe → MediaInfo
+├── formats.py, media.py    formatos de entrada válidos y búsqueda de archivos
+└── debug.py, vulkan.py     diagnóstico --debug y detección de GPU
 filtros/                    filtros YAML incluidos
 tools/html/                 interfaz del editor
 ```
 
+`install.sh` (dependencias, `.venv` y `vendor/`) está en `enhance/`; `vendor/video/` tiene binarios y modelos y `vendor/luts/` los LUT de película.
+
 ## Más documentación
 
-- [filtros/README.md](video/filtros/README.md): formato y controles de los filtros.
-- [tools/html/README.md](video/tools/html/README.md): editor de filtros.
+- [shared/filtros/README.md](shared/filtros/README.md): formato y controles de los filtros.
+- [shared/tools/html/README.md](shared/tools/html/README.md): editor de filtros.
 - [docs/arquitectura.md](docs/arquitectura.md): contratos entre módulos.
 - [docs/investigacion-filtros.md](docs/investigacion-filtros.md): investigación detrás de los filtros.

@@ -20,9 +20,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from enhancer import frames, stabilize, tools
+from enhance_shared import tools
+from enhance_shared.probe import MediaInfo
+from enhancer import frames, stabilize
 from enhancer.options import Options
-from enhancer.probe import MediaInfo
 from enhancer.stages import interpolate
 from enhancer.stages.base import StageContext
 

@@ -4,17 +4,11 @@ from __future__ import annotations
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
 
-from enhancer.probe import MediaInfo
+from enhance_shared.media import Kind, list_media
+from enhance_shared.probe import MediaInfo
 from enhancer.stages.base import Stage
 
-Kind = Literal["video", "image"]
-VIDEO_EXTENSIONS = frozenset({
-    ".mp4", ".mov", ".m4v", ".mkv", ".avi", ".mts", ".m2ts", ".3gp", ".webm", ".mpg", ".mpeg",
-    ".wmv",
-})
-IMAGE_EXTENSIONS = frozenset({".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tiff", ".heic"})
 OUTPUT_DIRNAME = "enhanced"
 
 
@@ -26,37 +20,16 @@ class Job:
     kind: Kind
 
 
-def kind_of(path: Path) -> Kind | None:
-    """Classify by extension (case-insensitive); None if it is not media."""
-    suffix = path.suffix.lower()
-    if suffix in VIDEO_EXTENSIONS:
-        return "video"
-    return "image" if suffix in IMAGE_EXTENSIONS else None
-
-
 def discover(input_path: Path, output_root: Path, chain: list[Stage]) -> list[Job]:
     """List the media under `input_path` in a stable order with their output paths."""
-    input_path = input_path.resolve()
-    base = input_path.parent if input_path.is_file() else input_path
-    found = sorted((p, kind) for p in _walk(input_path, output_root.resolve())
-                   if (kind := kind_of(p)))
+    base = input_path.resolve()
+    base = base.parent if base.is_file() else base
+    found = list_media(input_path, output_root)
     entries = [(p, p.relative_to(base), kind) for p, kind in found]
     clashes = Counter(_target_key(rel) for _, rel, _ in entries)
     enhanced = output_root.resolve() / OUTPUT_DIRNAME
     return [_job(p, rel, kind, enhanced, chain, clashes[_target_key(rel)] > 1)
             for p, rel, kind in entries]
-
-
-def _walk(input_path: Path, output_root: Path) -> list[Path]:
-    if input_path.is_file():
-        return [input_path]
-    files: list[Path] = []
-    for path in input_path.rglob("*"):
-        if any(part.startswith(".") for part in path.relative_to(input_path).parts):
-            continue
-        if path.is_file() and not path.resolve().is_relative_to(output_root):
-            files.append(path)
-    return files
 
 
 def _target_key(rel: Path) -> tuple[Path, str]:

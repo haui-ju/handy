@@ -8,10 +8,11 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from enhancer import calibration, frames, interpolation, runner, stream, tools
-from enhancer.debug import Debug
+from enhance_shared import tools
+from enhance_shared.debug import Debug
+from enhance_shared.probe import probe
+from enhancer import calibration, frames, interpolation, runner, stream
 from enhancer.options import Options
-from enhancer.probe import probe
 from enhancer.stages import build_chain, interpolate
 from enhancer.stages.base import StageContext
 from enhancer.stages.upscale import UpscaleStage

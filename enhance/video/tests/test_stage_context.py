@@ -3,7 +3,8 @@ from pathlib import Path
 
 import pytest
 
-from enhancer import encode, tools
+from enhance_shared import tools
+from enhancer import encode
 from enhancer.options import Options
 from enhancer.stages.base import NullTrace, StageContext
 

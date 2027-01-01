@@ -24,7 +24,7 @@ from typing import Any
 
 import numpy as np
 
-from enhancer.tools import VENDOR
+from enhance_shared.tools import VENDOR
 
 MODEL_NAME = "realesr-animevideov3"
 WEIGHTS_FILE = f"{MODEL_NAME}.pth"
@@ -360,7 +360,7 @@ class OpenVinoEngine:
 def calibration_frames_command(src: Path, out: Path, height: int, width: int,
                                duration: float | None) -> list[str | Path]:
     """ffmpeg command writing `CALIBRATION_FRAMES` evenly spaced raw rgb24 frames of `src`."""
-    from enhancer import tools
+    from enhance_shared import tools
     count = calibration_frames()
     rate = count / max(duration or 1.0, 1.0)
     return [tools.find("ffmpeg"), "-v", "error", "-nostdin", "-y", "-i", src.resolve(),
