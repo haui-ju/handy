@@ -165,7 +165,7 @@ def test_background_runs_the_same_analysis_as_the_sequence(clip, tmp_path, monke
 @needs_ffmpeg
 def test_warm_up_alone_runs_in_background_and_is_recorded_once(clip, tmp_path, monkeypatch):
     warmed = []
-    monkeypatch.setattr(prefetch, "_warm_up", lambda h, w: warmed.append((h, w)))
+    monkeypatch.setattr(prefetch, "_warm_up", lambda h, w, _model: warmed.append((h, w)))
     target = prefetch.Target(clip.resolve(), None, False, None, (72, 128))
     ahead = prefetch.Prefetch(target, Options()).start()
     debug = Debug()

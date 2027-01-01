@@ -149,7 +149,7 @@ def describe(item: PlanItem, options: Options) -> FileMeta:
 def _rapido(info: MediaInfo | None, names: set[str], options: Options) -> bool:
     """True when the upscale stage of this file will run on the streaming engine."""
     return (info is not None and "upscale" in names
-            and upscale.engine_for(info, options)[0] == "rapido")
+            and upscale.engine_for(info, options)[0] in upscale.STREAM_MODELS)
 
 
 def _stream_fps(info: MediaInfo | None, names: set[str], options: Options) -> int | None:
@@ -171,7 +171,7 @@ def _mode_text(names: set[str], options: Options, absorbed: bool = False,
     parts = []
     stab = f" + estabilizar {options.stabilize}" if options.stabilize else ""
     if _rapido(info, names, options):
-        parts.append(f"ai · rapido x2 · mezcla {options.ia_mix} %" + stab)
+        parts.append(f"ai · {options.model} x2 · mezcla {options.mix} %" + stab)
         target = _stream_fps(info, names, options)
         if target:
             parts.append(f"{target} fps · {interpolate.MODEL}")

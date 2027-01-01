@@ -198,8 +198,10 @@ def check_openvino() -> CheckResult:
                      "lento", INSTALL_FIX)
     import openvino
     int8 = "con INT8 (NNCF)" if ai_openvino.has_module("nncf") else "solo FP16 (falta nncf)"
+    extra = (" · sin pesos de --model calidad (./install.sh)"
+             if ai_openvino.missing_weights("calidad") else "")
     return _ok("openvino", label, f"openvino {openvino.__version__} · "
-               f"{ai_openvino.device_name()} · {int8}")
+               f"{ai_openvino.device_name()} · {int8}{extra}")
 
 
 # --- Film LUTs (optional pack; never affects the modes) ---------------------

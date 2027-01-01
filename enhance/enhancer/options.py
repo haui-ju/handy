@@ -12,7 +12,9 @@ from enhancer.grading import NORMAL, Grade, fingerprint, is_identity
 MODES = ("clean", "ai")
 PRESETS = ("light", "medium", "strong")
 SCALES = (2, 3, 4)
-MODELS = ("rapido", "fast", "quality")
+MODELS = ("rapido", "calidad", "fast", "quality")
+# (--ia-entrada, --ia-mezcla) when not given, per streaming model
+STREAM_DEFAULTS = {"rapido": (60, 50), "calidad": (100, 80)}
 IA_MIX_RANGE = (0, 100)
 IA_INPUT_RANGE = (50, 100)
 CRF_RANGE = (0, 51)
@@ -30,9 +32,9 @@ class Options:
     stabilize: str | None = None      # strength name (suave, normal, fuerte, tripode) or off
     stabilize_zoom_max: int = stab.DEFAULT_ZOOM_MAX   # percent; 30 = no cap
     scale: Literal[2, 3, 4] = 2
-    model: Literal["rapido", "fast", "quality"] = "rapido"
-    ia_input: int = 60                # rapido: % of the input resolution the AI sees, 50-100
-    ia_mix: int = 50                  # rapido: weight of the AI against the lanczos source, 0-100
+    model: Literal["rapido", "calidad", "fast", "quality"] = "rapido"
+    ia_input: int | None = None       # % of the input resolution the AI sees, 50-100
+    ia_mix: int | None = None         # weight of the AI against the lanczos source, 0-100
     fps: int | None = None
     crf: int = 18
     encoder: Literal["auto", "hw", "cpu"] = "auto"
@@ -62,16 +64,26 @@ class Options:
         _check("--scale", self.scale, SCALES)
         _check("--model", self.model, MODELS)
         _check("--codificador", self.encoder, ENCODERS)
-        if not IA_MIX_RANGE[0] <= self.ia_mix <= IA_MIX_RANGE[1]:
+        if not IA_MIX_RANGE[0] <= self.mix <= IA_MIX_RANGE[1]:
             raise OptionsError(f"--ia-mezcla debe estar entre {IA_MIX_RANGE[0]} y "
                                f"{IA_MIX_RANGE[1]}.")
-        if not IA_INPUT_RANGE[0] <= self.ia_input <= IA_INPUT_RANGE[1]:
+        if not IA_INPUT_RANGE[0] <= self.input_percent <= IA_INPUT_RANGE[1]:
             raise OptionsError(f"--ia-entrada debe estar entre {IA_INPUT_RANGE[0]} y "
                                f"{IA_INPUT_RANGE[1]}.")
         if not CRF_RANGE[0] <= self.crf <= CRF_RANGE[1]:
             raise OptionsError(f"--crf debe estar entre {CRF_RANGE[0]} y {CRF_RANGE[1]}.")
         if self.fps is not None and self.fps < 1:
             raise OptionsError("--fps debe ser un entero mayor o igual a 1.")
+
+    @property
+    def input_percent(self) -> int:
+        """`--ia-entrada`, or the default of the streaming model."""
+        return self.ia_input if self.ia_input is not None else _stream_defaults(self.model)[0]
+
+    @property
+    def mix(self) -> int:
+        """`--ia-mezcla` for videos, or the default of the streaming model."""
+        return self.ia_mix if self.ia_mix is not None else _stream_defaults(self.model)[1]
 
     @property
     def has_filter(self) -> bool:
@@ -100,6 +112,10 @@ class Options:
         return hashlib.sha256(blob.encode()).hexdigest()[:16]
 
 
+def _stream_defaults(model: str) -> tuple[int, int]:
+    return STREAM_DEFAULTS.get(model, STREAM_DEFAULTS["rapido"])
+
+
 def _effective_encoder(options: Options) -> str:
     from enhancer import encode  # lazy: encode imports this module
     return encode.backend(options)
@@ -108,7 +124,7 @@ def _effective_encoder(options: Options) -> str:
 def _ignored_fields(mode: str, model: str = "rapido") -> tuple[str, ...]:
     if mode != "ai":
         return ("scale", "model", "ia_mix", "ia_input")
-    return ("preset",) if model == "rapido" else ("preset", "ia_mix", "ia_input")
+    return ("preset",) if model in STREAM_DEFAULTS else ("preset", "ia_mix", "ia_input")
 
 
 def _check(flag: str, value: object, allowed: tuple) -> None:

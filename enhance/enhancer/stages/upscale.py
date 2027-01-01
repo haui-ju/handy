@@ -23,6 +23,11 @@ TILE = "0"                  # 0 = auto; try 256 or 128 if Vulkan fails with memo
 MAX_SIDE = 3840
 SKIP_ABOVE = 1920
 POLL_SECONDS = 1.0
+STREAM_MODELS = ("rapido", "calidad")  # OpenVINO streaming engine, videos only
+PHOTO_MODEL = "quality"      # photos of the streaming models: the best network, speed is no issue
+PHOTO_MIX = 85               # weight of that network against the lanczos source (--ia-mezcla)
+PHOTO_SHARPEN = "cas=0.35"
+SHARPEN_BY_MODEL = {"rapido": "cas=0.35", "calidad": "cas=0.25"}
 REDUCTION_SURCHARGE = 1.3   # quality x2/x3 renders x4 and then downsizes
 
 
@@ -36,6 +41,7 @@ class ModelSpec:
 
 MODELS: dict[str, ModelSpec] = {
     "rapido": ModelSpec("rapido", (2,), 0.10, 2),
+    "calidad": ModelSpec("calidad", (2,), 0.65, 2),
     "fast": ModelSpec("realesr-animevideov3", (2, 3, 4), 2.7, 2),
     "quality": ModelSpec("realesrgan-x4plus", (4,), 22.5, 4),
 }
@@ -44,25 +50,28 @@ MODELS: dict[str, ModelSpec] = {
 def engine_for(info: MediaInfo, options: Options) -> tuple[str, str | None]:
     """(model that will really run, Spanish note when it is not the requested one).
 
-    `rapido` streams through OpenVINO: it needs the library, the weights and the GPU, only
-    scales x2 and only handles videos; anything else uses `fast` (ncnn).
+    `rapido` and `calidad` stream through OpenVINO: they need the library, the weights and the
+    GPU, only scale x2 and only handle videos. Their photos use the best network (`quality`,
+    ncnn); other videos they cannot handle use `fast` (ncnn).
     """
-    if options.model != "rapido":
-        return options.model, None
+    model = options.model
+    if model not in STREAM_MODELS:
+        return model, None
     if info.kind != "video":
-        return "fast", None
+        return PHOTO_MODEL, None
     if options.scale != 2:
-        return "fast", "--model rapido solo escala x2: se usa fast (ncnn)"
+        return "fast", f"--model {model} solo escala x2: se usa fast (ncnn)"
     side = max(output_size(info, 2))
     if side > MAX_SIDE:
         return "fast", f"el resultado pasaría de {MAX_SIDE} px: se usa fast (ncnn)"
-    if options.ia_mix == 0:
-        return "rapido", None                  # no AI at all: nothing to load
+    if options.mix == 0:
+        return model, None                     # no AI at all: nothing to load
     from enhancer import ai_openvino
-    reason = ai_openvino.unavailable()
+    reason = ai_openvino.unavailable(model)
     if reason:
-        return "fast", f"Motor rápido no disponible ({reason}). Se usa fast (ncnn), mucho más lento"
-    return "rapido", None
+        label = "rápido" if model == "rapido" else "de calidad"
+        return "fast", f"Motor {label} no disponible ({reason}). Se usa fast (ncnn)"
+    return model, None
 
 
 def displayed(info: MediaInfo) -> MediaInfo:
@@ -145,7 +154,9 @@ def _ai_megapixels(info: MediaInfo, options: Options, model: str) -> float:
     """Pixels that cost time: `rapido` runs the network on `ia_input` % of each side."""
     megapixels = info.width * info.height / 1e6
     if model == "rapido":
-        megapixels *= (options.ia_input / 50) ** 2
+        megapixels *= (options.input_percent / 50) ** 2
+    elif model == "calidad":
+        megapixels *= (options.input_percent / 100) ** 2
     return megapixels
 
 
@@ -174,7 +185,7 @@ class UpscaleStage:
         if options.fps is None or info.kind != "video":
             return None
         from enhancer import interpolation
-        if engine_for(info, options)[0] != "rapido":
+        if engine_for(info, options)[0] not in STREAM_MODELS:
             return None
         return interpolation.target_fps(info, options)
 
@@ -232,19 +243,21 @@ class UpscaleStage:
         if note:
             ctx.report(Progress(STEP_SCALE, None, note=note))
         spec = MODELS[model]
-        if model == "rapido":
-            self._run_rapido(src, dst, info, ctx)
+        if model in STREAM_MODELS:
+            self._run_stream(src, dst, info, ctx, model)
         elif info.kind == "image":
             self._run_image(src, dst, info, ctx, spec, scale)
         else:
             self._run_video(src, dst, info, ctx, spec, scale)
 
-    def _run_rapido(self, src: Path, dst: Path, info: MediaInfo, ctx: StageContext) -> None:
+    def _run_stream(self, src: Path, dst: Path, info: MediaInfo, ctx: StageContext,
+                    model: str) -> None:
         """Streaming engine: decode, AI and encode in segments without PNG frames."""
         from enhancer import interpolation, stream
         shown = displayed(info)
         geo = stream.geometry(shown.width, shown.height, output_size(info, 2),
-                              ctx.options.ia_mix, ai_percent=ctx.options.ia_input)
+                              ctx.options.mix, ai_percent=ctx.options.input_percent,
+                              sharpen=SHARPEN_BY_MODEL[model])
         target = interpolation.target_fps(info, ctx.options)
         if target:
             interpolation.check_installed()
@@ -254,14 +267,14 @@ class UpscaleStage:
         if ctx.prefetch is not None:
             ctx.prefetch.wait_model(ctx)
         engine = (stream.IdentityEngine(*geo.ai_in[::-1]) if geo.mix == 0
-                  else stream.open_engine(src, info, ctx, geo))
+                  else stream.open_engine(src, info, ctx, geo, model))
         started = time.monotonic()
         produced = stream.process(src, dst, info, ctx, engine, geo, stabilizer=stabilizer,
                                   target=target)
         if target:          # the wall time includes RIFE: it would spoil the AI's speed
             return
-        calibration.record(STAGE_KEY, MODELS["rapido"].name, 2,
-                           _ai_megapixels(info, ctx.options, "rapido"), produced,
+        calibration.record(STAGE_KEY, MODELS[model].name, 2,
+                           _ai_megapixels(info, ctx.options, model), produced,
                            time.monotonic() - started)
 
     def _run_video(self, src: Path, dst: Path, info: MediaInfo, ctx: StageContext,
@@ -285,12 +298,30 @@ class UpscaleStage:
         ctx.run([ffmpeg, "-v", "error", "-nostdin", "-y", "-i", src, "-frames:v", "1", upright])
         ctx.report(Progress(STEP_SCALE, None))
         _run_binary(realesrgan_cmd(upright, raw, spec, native_scale(spec, scale)), ctx)
+        if ctx.options.model in STREAM_MODELS:
+            ctx.run(photo_blend_command(upright, raw, dst, info, ctx.options, scale))
+            return
         reduction = downscale_filter(info, spec, scale)
         if reduction is None:
             raw.replace(dst)
             return
         ctx.run([ffmpeg, "-v", "error", "-nostdin", "-y", "-i", raw, "-vf", reduction,
                  "-frames:v", "1", dst])
+
+
+def photo_blend_command(source: Path, scaled: Path, dst: Path, info: MediaInfo,
+                        options: Options, scale: int) -> list[str | Path]:
+    """Photos of `rapido`/`calidad`: the AI result at the final size, blended with a lanczos
+    resize of the source (keeps some real texture) and mildly sharpened."""
+    width, height = output_size(info, scale)
+    mix = PHOTO_MIX if options.ia_mix is None else options.ia_mix
+    resize = f"scale={width}:{height}:flags=lanczos,format=gbrp"
+    graph = (f"[0:v]{resize}[s];[1:v]{resize}[a];"
+             f"[s][a]blend=all_mode=normal:all_opacity={1 - mix / 100:.4f}")
+    if mix:
+        graph += f",{PHOTO_SHARPEN}"
+    return [tools.find("ffmpeg"), "-v", "error", "-nostdin", "-y", "-i", source, "-i", scaled,
+            "-filter_complex", graph, "-frames:v", "1", dst]
 
 
 def _make_transform(ctx: StageContext, spec: ModelSpec, scale: int, total_chunks: int,

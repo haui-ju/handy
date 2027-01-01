@@ -297,9 +297,9 @@ def environment_lines(stage_names: Sequence[str], options: Options) -> list[str]
              f"python: {_guard(lambda: doctor.check_python().detail)}",
              f"ffmpeg: {_guard(doctor.ffmpeg_version)}"]
     if "upscale" in stage_names:
-        if options.model == "rapido":
-            lines.append(f"motor rápido: OpenVINO · {_guard(_openvino_text)} · "
-                         f"mezcla IA {options.ia_mix} %, entrada {options.ia_input} %")
+        if options.model in upscale.STREAM_MODELS:
+            lines.append(f"motor {options.model}: OpenVINO · {_guard(_openvino_text)} · "
+                         f"mezcla IA {options.mix} %, entrada {options.input_percent} %")
         else:
             binary = _guard(lambda: str(tools.find(upscale.BINARY)))
             model = upscale.MODELS[options.model].name
@@ -339,9 +339,9 @@ def _git_commit() -> str:
 def options_lines(options: Options) -> list[str]:
     """Effective options: only those that apply to the mode, plus the filter and its hash."""
     names = ["mode", "scale", "model"] if options.mode == "ai" else ["mode", "preset"]
-    if options.mode == "ai" and options.model == "rapido":
-        names += ["ia_mix", "ia_input"]
     shown = {name: getattr(options, name) for name in names}
+    if options.mode == "ai" and options.model in upscale.STREAM_MODELS:
+        shown["ia_mix"], shown["ia_input"] = options.mix, options.input_percent
     shown["estabilizar"] = options.stabilize or "no"
     if options.stabilize:
         shown["zoom_max"] = options.stabilize_zoom_max

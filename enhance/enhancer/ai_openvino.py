@@ -1,4 +1,5 @@
-"""OpenVINO engine for the `rapido` model: Real-ESRGAN animevideov3 (SRVGGNetCompact) on the GPU.
+"""OpenVINO engine of the streaming models (Real-ESRGAN SRVGGNetCompact networks) on the GPU:
+`rapido` uses animevideov3 and `calidad` uses realesr-general-x4v3 (real-world footage).
 
 The official `.pth` weights are read without torch (the file is a zip with a pickle), the
 network is built as an OpenVINO graph for the exact input size, quantized to INT8 with NNCF
@@ -17,6 +18,7 @@ import threading
 import zipfile
 from collections import deque
 from collections.abc import Callable, Iterable, Iterator
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -30,6 +32,36 @@ WEIGHTS_URL = ("https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.
                f"{WEIGHTS_FILE}")
 WEIGHTS_SHA256 = "b8a8376811077954d82ca3fcf476f1ac3da3e8a68a4f4d71363008000a18b75d"
 MODEL_DIR = VENDOR / "models" / "openvino"
+_GENERAL_URL = "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/"
+
+
+@dataclass(frozen=True)
+class Weights:
+    file: str
+    sha256: str
+    share: float = 1.0      # weight in the interpolation of several checkpoints
+
+    @property
+    def url(self) -> str:
+        return _GENERAL_URL + self.file
+
+
+@dataclass(frozen=True)
+class Network:
+    stem: str               # prefix of the built IR files
+    weights: tuple[Weights, ...]
+
+
+# `calidad` mixes the general network with its "without denoise" twin half and half (the
+# official denoise-strength interpolation): it cleans blocks and keeps more real texture.
+NETWORKS = {
+    "rapido": Network("anime", (Weights(WEIGHTS_FILE, WEIGHTS_SHA256),)),
+    "calidad": Network("general-dn50", (
+        Weights("realesr-general-x4v3.pth",
+                "8dc7edb9ac80ccdc30c3a5dca6616509367f05fbc184ad95b731f05bece96292", 0.5),
+        Weights("realesr-general-wdn-x4v3.pth",
+                "1641f8c4464b9f097c9fdda5589273713f67cf59f3d909e0bd688f0cee269dca", 0.5))),
+}
 UPSCALE = 4                 # the network enlarges x4 (the stream stage combines it with x2)
 DEVICE = "GPU"
 REQUESTS = 4                # asynchronous inference requests in flight
@@ -63,22 +95,29 @@ def sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def unavailable() -> str | None:
-    """Spanish reason why `rapido` cannot run on this machine, or None when it can (cached)."""
-    if "reason" not in _cache:
-        _cache["reason"] = _probe()
-    return _cache["reason"]
+def unavailable(model: str = "rapido") -> str | None:
+    """Spanish reason why `model` cannot run on this machine, or None when it can (cached)."""
+    if model not in _cache:
+        _cache[model] = _probe(model)
+    return _cache[model]
 
 
 def reset_cache() -> None:
     _cache.clear()
 
 
-def _probe() -> str | None:
+def missing_weights(model: str) -> list[str]:
+    if model == "rapido":
+        return [] if weights_path().is_file() else [WEIGHTS_FILE]
+    return [w.file for w in NETWORKS[model].weights if not (MODEL_DIR / w.file).is_file()]
+
+
+def _probe(model: str) -> str | None:
     if not has_module("openvino"):
         return "falta OpenVINO (instálalo con ./install.sh o `uv sync --group openvino`)"
-    if not weights_path().is_file():
-        return f"faltan los pesos {WEIGHTS_FILE} en {MODEL_DIR} (ejecuta ./install.sh)"
+    missing = missing_weights(model)
+    if missing:
+        return f"faltan los pesos {', '.join(missing)} en {MODEL_DIR} (ejecuta ./install.sh)"
     try:
         import openvino as ov
         devices = ov.Core().available_devices
@@ -150,8 +189,18 @@ def load_pth(path: Path) -> dict[str, np.ndarray]:
     return {key: np.asarray(value, dtype=np.float32) for key, value in state.items()}
 
 
+def load_weights(model: str) -> dict[str, np.ndarray]:
+    """Parameters of the network of `model` (interpolated when it has several checkpoints)."""
+    if model == "rapido":
+        return load_pth(weights_path())
+    parts = [(w.share, load_pth(MODEL_DIR / w.file)) for w in NETWORKS[model].weights]
+    return {key: sum(share * state[key] for share, state in parts).astype(np.float32)
+            for key in parts[0][1]}
+
+
 # --- Graph, quantization, compilation -----------------------------------------------------
-def build_model(weights: dict[str, np.ndarray], height: int, width: int) -> Any:
+def build_model(weights: dict[str, np.ndarray], height: int, width: int,
+                name: str = MODEL_NAME) -> Any:
     """SRVGGNetCompact x4 as an OpenVINO model: input [1,3,H,W] in 0..1, output [1,3,4H,4W]."""
     import openvino as ov
     from openvino import opset13 as op
@@ -171,7 +220,7 @@ def build_model(weights: dict[str, np.ndarray], height: int, width: int) -> Any:
     near = op.reshape(x, np.array([1, 3, height, 1, width, 1], np.int64), False)
     near = op.broadcast(near, np.array([1, 3, height, up, width, up], np.int64))
     near = op.reshape(near, np.array([1, 3, height * up, width * up], np.int64), False)
-    return ov.Model([op.add(out, near)], [x], MODEL_NAME)
+    return ov.Model([op.add(out, near)], [x], name)
 
 
 def calibration_frames() -> int:
@@ -181,30 +230,31 @@ def calibration_frames() -> int:
         return CALIBRATION_FRAMES
 
 
-def model_paths(height: int, width: int) -> tuple[Path, Path]:
-    stem = f"anime-x{UPSCALE}-{height}x{width}"
+def model_paths(height: int, width: int, model: str = "rapido") -> tuple[Path, Path]:
+    stem = f"{NETWORKS[model].stem}-x{UPSCALE}-{height}x{width}"
     if calibration_frames() != CALIBRATION_FRAMES:
         stem += f"-c{calibration_frames()}"
     return MODEL_DIR / f"{stem}-fp16.xml", MODEL_DIR / f"{stem}-int8.xml"
 
 
 def ensure_model(height: int, width: int,
-                 calibration: Callable[[], np.ndarray] | None = None) -> tuple[Path, str]:
+                 calibration: Callable[[], np.ndarray] | None = None,
+                 model: str = "rapido") -> tuple[Path, str]:
     """(xml path, "int8" | "fp16") of the network for this input size, building what is missing.
 
     `calibration()` returns uint8 frames [N, H, W, 3] used to quantize; without it, without
     NNCF or if quantizing fails, the FP16 model is used.
     """
     import openvino as ov
-    fp16, int8 = model_paths(height, width)
+    fp16, int8 = model_paths(height, width, model)
     if os.environ.get(PRECISION_ENV) == "fp16" and fp16.is_file():
         return fp16, "fp16"
     if int8.is_file():
         return int8, "int8"
     MODEL_DIR.mkdir(parents=True, exist_ok=True)
     if not fp16.is_file():
-        model = build_model(load_pth(weights_path()), height, width)
-        _save(ov, model, fp16, compress=True)
+        network = build_model(load_weights(model), height, width, NETWORKS[model].stem)
+        _save(ov, network, fp16, compress=True)
     if calibration is None or not has_module("nncf"):
         return fp16, "fp16"
     try:
@@ -333,8 +383,9 @@ def main(argv: list[str] | None = None) -> int:
     args = sys.argv[1:] if argv is None else argv
     reason = unavailable()
     if args[:1] == ["verify"]:
-        path = weights_path()
-        ok = path.is_file() and sha256(path) == WEIGHTS_SHA256
+        files = [(MODEL_DIR / w.file, w.sha256)
+                 for network in NETWORKS.values() for w in network.weights]
+        ok = all(path.is_file() and sha256(path) == digest for path, digest in files)
         print("pesos: " + ("ok" if ok else "faltan o están dañados"))
         return 0 if ok else 1
     if reason:

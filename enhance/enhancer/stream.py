@@ -1,4 +1,4 @@
-"""Streaming engine of `--model rapido`: decode -> AI -> encode without frames on disk.
+"""Streaming engine of `rapido` and `calidad`: decode -> AI -> encode without frames on disk.
 
 Per segment (3 to 15 s, see `segment_length`) two ffmpeg processes and Python in the middle:
 
@@ -117,6 +117,7 @@ class Geometry:
     ai_out: tuple[int, int]
     out: tuple[int, int]
     mix: int                        # AI weight, 0..100
+    sharpen: str = "cas=0.35"       # filter after the blend
 
     @property
     def source_bytes(self) -> int:
@@ -141,12 +142,14 @@ def ai_input_size(width: int, height: int, percent: int = 50) -> tuple[int, int]
 
 
 def geometry(width: int, height: int, out: tuple[int, int], mix: int,
-             ai_scale: int = 4, ai_percent: int = 50) -> Geometry:
+             ai_scale: int = 4, ai_percent: int = 50,
+             sharpen: str = SHARPEN) -> Geometry:
     """Pipe sizes for a (displayed) source of width x height and a final size `out`."""
     if mix == 0:                    # no AI: the "AI" stream is the source itself
         return Geometry((width, height), (width, height), (width, height), out, mix)
     aw, ah = ai_input_size(width, height, ai_percent)
-    return Geometry((width, height), (aw, ah), (aw * ai_scale, ah * ai_scale), out, mix)
+    return Geometry((width, height), (aw, ah), (aw * ai_scale, ah * ai_scale), out, mix,
+                    sharpen)
 
 
 def pipeline_chain(steps: list[str]) -> str:
@@ -201,12 +204,13 @@ def pf_command(part: Path, geo: Geometry, rate: str, options: Any, *,
         inputs = [*raw, "-pix_fmt", "yuv420p10le", "-s", f"{sw}x{sh}", "-i", f"pipe:{source_fd}",
                   *raw, "-pix_fmt", "rgb24", "-s", f"{aw}x{ah}", "-i", "pipe:0"]
         ai = f"{lanczos}," if (aw, ah) != (ow, oh) else ""
+        # blend: all_opacity is the weight of the FIRST input, the source [fs]
         body = (f"[0:v]{lanczos},format={BLEND_FORMAT}[fs];[1:v]{ai}format={BLEND_FORMAT}[fa];"
-                f"[fs][fa]blend=all_mode=normal:all_opacity={geo.mix / 100:.4f}")
+                f"[fs][fa]blend=all_mode=normal:all_opacity={1 - geo.mix / 100:.4f}")
     else:
         inputs = [*raw, "-pix_fmt", "rgb24", "-s", f"{aw}x{ah}", "-i", "pipe:0"]
         body = f"[0:v]{lanczos}" if (aw, ah) != (ow, oh) else "[0:v]null"
-    sharpen = os.environ.get(SHARPEN_ENV, SHARPEN)
+    sharpen = os.environ.get(SHARPEN_ENV, geo.sharpen)
     if sharpen != "none" and geo.mix > 0:
         body = f"{body},{sharpen}"
     graph = f"{encode.video_filter(body, opts)}[fv]"
@@ -838,7 +842,7 @@ def _record_plan(ctx: StageContext, info: MediaInfo, chunks: list, reused: int, 
         debug.event("ia", "motor", type(engine).__name__)
         debug.event("ia", "tamaño", f"{geo.ai_in[0]}x{geo.ai_in[1]} -> "
                     f"{geo.ai_out[0]}x{geo.ai_out[1]}, mezcla {geo.mix} %")
-        debug.event("ia", "entrada_pct", ctx.options.ia_input)
+        debug.event("ia", "entrada_pct", ctx.options.input_percent)
 
 
 def _record_segment(ctx: StageContext, index: int, stats: SegmentStats, ai: bool) -> None:
@@ -943,7 +947,8 @@ def _note(index: int, total: int, stats: SegmentStats) -> str:
 
 
 # --- OpenVINO engine factory ----------------------------------------------------------------
-def open_engine(src: Path, info: MediaInfo, ctx: StageContext, geo: Geometry) -> Engine:
+def open_engine(src: Path, info: MediaInfo, ctx: StageContext, geo: Geometry,
+                model: str = "rapido") -> Engine:
     """Build (or reuse from cache) the network for this size and compile it for the GPU."""
     from enhancer import ai_openvino as ov
     width, height = geo.ai_in
@@ -953,14 +958,14 @@ def open_engine(src: Path, info: MediaInfo, ctx: StageContext, geo: Geometry) ->
 
     def calibrate() -> np.ndarray:
         ctx.report(Progress(STEP_LOAD, None, note="Preparando el modelo INT8 para este tamaño "
-                            "(solo la primera vez; unos 40 s)"))
+                            "(solo la primera vez; de 40 s a 2 min)"))
         ctx.run(ov.calibration_frames_command(src, raw, height, width, info.duration))
         try:
             return ov.load_calibration(raw, height, width)
         finally:
             raw.unlink(missing_ok=True)
 
-    xml, precision = ov.ensure_model(height, width, calibrate)
+    xml, precision = ov.ensure_model(height, width, calibrate, model)
     if precision == "fp16":
         ctx.report(Progress(STEP_LOAD, None, note="Modelo en FP16 (más lento): falta NNCF o falló "
                             "la cuantización INT8"))

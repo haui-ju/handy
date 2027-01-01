@@ -129,12 +129,12 @@ def test_failing_child_reports_stderr_and_stops_the_other(video_progressive, tmp
 def test_engine_for_falls_back_to_ncnn_with_a_note(video_progressive, monkeypatch):
     from enhancer import ai_openvino
     info = probe(video_progressive)
-    monkeypatch.setattr(ai_openvino, "unavailable", lambda: "falta OpenVINO")
+    monkeypatch.setattr(ai_openvino, "unavailable", lambda *_: "falta OpenVINO")
     model, note = engine_for(info, Options(mode="ai"))
     assert model == "fast" and "falta OpenVINO" in note
     assert engine_for(info, Options(mode="ai", ia_mix=0))[0] == "rapido"
     assert engine_for(info, Options(mode="ai", model="quality")) == ("quality", None)
-    monkeypatch.setattr(ai_openvino, "unavailable", lambda: None)
+    monkeypatch.setattr(ai_openvino, "unavailable", lambda *_: None)
     assert engine_for(info, Options(mode="ai")) == ("rapido", None)
     assert engine_for(info, Options(mode="ai", scale=4))[0] == "fast"
 
@@ -315,3 +315,40 @@ def test_rapido_replaces_vulkan_filters_with_cpu_ones(tmp_path, monkeypatch):
     assert "nlmeans=" in graph.chain and ":r=5" in graph.chain
     assert "vulkan" not in graph.chain and "libplacebo" not in graph.chain
     assert "deband=" in graph.chain
+
+
+# --- modo calidad y fotos ----------------------------------------------------------------------
+def test_calidad_streams_with_its_own_defaults(video_progressive, monkeypatch):
+    from enhancer import ai_openvino
+    asked = []
+    monkeypatch.setattr(ai_openvino, "unavailable", lambda model: asked.append(model))
+    options = Options(mode="ai", model="calidad")
+    assert engine_for(probe(video_progressive), options) == ("calidad", None)
+    assert asked == ["calidad"]
+    assert (options.input_percent, options.mix) == (100, 80)
+    assert Options(mode="ai", model="calidad", ia_mix=40).mix == 40
+    assert options.fingerprint() != Options(mode="ai").fingerprint()
+
+
+def test_photos_of_the_streaming_models_use_the_best_network(video_progressive):
+    from dataclasses import replace
+    photo = replace(probe(video_progressive), kind="image")
+    for model in ("rapido", "calidad"):
+        assert engine_for(photo, Options(mode="ai", model=model)) == ("quality", None)
+    assert engine_for(photo, Options(mode="ai", model="fast")) == ("fast", None)
+
+
+def test_ai_weight_is_not_inverted(tmp_path):
+    """ffmpeg's all_opacity weighs the first input (the source): the AI gets the rest."""
+    geo = stream.geometry(64, 48, (128, 96), 80)
+    cmd = stream.pf_command(tmp_path / "p.mp4", geo, "30", Options(mode="ai", encoder="cpu"),
+                            source_fd=5)
+    assert "all_opacity=0.2000" in " ".join(str(c) for c in cmd)
+
+
+def test_photo_blend_weighs_the_ai(video_progressive, tmp_path):
+    from enhancer.stages import upscale
+    info = probe(video_progressive)
+    cmd = upscale.photo_blend_command(tmp_path / "a.png", tmp_path / "b.png", tmp_path / "c.png",
+                                      info, Options(mode="ai"), 2)
+    assert "all_opacity=0.1500" in " ".join(str(c) for c in cmd)

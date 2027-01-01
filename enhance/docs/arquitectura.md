@@ -35,9 +35,9 @@ Opciones de la v1:
 | `--preset` | `light`, `medium`, `strong` (intensidad del modo clean) | `medium` |
 | `--estabilizar` | `suave`, `normal`, `fuerte`, `tripode`; sin valor = `normal` (cualquier modo; `--stabilize` es su alias). `tripode` recorta mucho si hay paneos | apagado |
 | `--scale` | `2`, `3`, `4` (modo ai) | `2` |
-| `--model` | `rapido` (streaming OpenVINO, `enhancer/stream.py` y `ai_openvino.py`; tramos de 3 a 15 s según la duración (al menos 4 si dura 12 s o más, `segment_length`); un tramo que falla se reintenta una vez tras recompilar el modelo, y el vigilante de avance se adapta al ritmo medido, 30 a 120 s), `fast` (realesr-animevideov3 ncnn), `quality` (realesrgan-x4plus) | `rapido` |
-| `--ia-mezcla` | 0–100 (peso de la IA en `rapido`) | `50` |
-| `--ia-entrada` | 50–100 (% de la resolución de entrada que ve la IA en `rapido`; más = más detalle y más lento) | `60` |
+| `--model` | `rapido` (streaming OpenVINO, `enhancer/stream.py` y `ai_openvino.py`; tramos de 3 a 15 s según la duración (al menos 4 si dura 12 s o más, `segment_length`); un tramo que falla se reintenta una vez tras recompilar el modelo, y el vigilante de avance se adapta al ritmo medido, 30 a 120 s), `calidad` (el mismo streaming con `realesr-general-x4v3` mezclada al 50 % con `wdn`, `ai_openvino.NETWORKS`; entrada 100 %, mezcla 80), `fast` (realesr-animevideov3 ncnn), `quality` (realesrgan-x4plus; las fotos de `rapido`/`calidad` usan esta con mezcla 85 y `cas`, `upscale.photo_blend_command`) | `rapido` |
+| `--ia-mezcla` | 0–100 (peso de la IA; en `blend` de ffmpeg `all_opacity` pesa la primera entrada, la fuente, por eso se pasa `1 - mezcla`) | `50` rapido, `80` calidad, `85` fotos |
+| `--ia-entrada` | 50–100 (% de la resolución de entrada que ve la IA; más = más detalle y más lento) | `60` rapido, `100` calidad |
 | `--fps` | entero, p. ej. `60` | sin cambio |
 | `--crf` | 0–51 (calidad del encode final, menor es mejor) | `18` |
 | `--dry-run` | bandera: muestra el plan y la estimación sin procesar | apagado |

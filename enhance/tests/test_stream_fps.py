@@ -136,7 +136,7 @@ def test_debug_records_the_interpolation(video_progressive, tmp_path, rife):
 def test_plan_drops_the_classic_stage_and_counts_the_cost(video_progressive, tmp_path,
                                                           monkeypatch):
     from enhancer import ai_openvino
-    monkeypatch.setattr(ai_openvino, "unavailable", lambda: None)
+    monkeypatch.setattr(ai_openvino, "unavailable", lambda *_: None)
     monkeypatch.setenv(calibration.ENV_PATH, str(tmp_path / "cal.json"))
     info = probe(video_progressive)
     stage, plain, fps = UpscaleStage(), Options(mode="ai"), Options(mode="ai", fps=50)
@@ -159,7 +159,7 @@ def test_dry_run_mentions_the_extra_time(video_progressive, tmp_path, monkeypatc
     from rich.console import Console
 
     from enhancer import ai_openvino
-    monkeypatch.setattr(ai_openvino, "unavailable", lambda: None)
+    monkeypatch.setattr(ai_openvino, "unavailable", lambda *_: None)
     monkeypatch.setenv(calibration.ENV_PATH, str(tmp_path / "cal.json"))
     options = Options(mode="ai", fps=50, dry_run=True)
     runner.run_batch(video_progressive, tmp_path / "s", options, console=Console(width=200))

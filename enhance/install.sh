@@ -208,6 +208,28 @@ openvino_weights_installed() {
     [[ "$(sha256sum "$OPENVINO_DIR/realesr-animevideov3.pth" | cut -d' ' -f1)" == "$OPENVINO_WEIGHTS_SHA256" ]]
 }
 
+# Pesos del modo `--model calidad` (mismo release oficial que animevideov3).
+OPENVINO_BASE_URL="https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0"
+CALIDAD_WEIGHTS=(
+  "realesr-general-x4v3.pth:8dc7edb9ac80ccdc30c3a5dca6616509367f05fbc184ad95b731f05bece96292"
+  "realesr-general-wdn-x4v3.pth:1641f8c4464b9f097c9fdda5589273713f67cf59f3d909e0bd688f0cee269dca"
+)
+
+install_calidad_weights() {
+  local entry file digest
+  mkdir -p "$OPENVINO_DIR"
+  for entry in "${CALIDAD_WEIGHTS[@]}"; do
+    file="${entry%%:*}"
+    digest="${entry##*:}"
+    if [[ -f "$OPENVINO_DIR/$file" &&
+      "$(sha256sum "$OPENVINO_DIR/$file" | cut -d' ' -f1)" == "$digest" ]]; then
+      continue
+    fi
+    download_verified "$OPENVINO_BASE_URL/$file" "$digest" "$OPENVINO_DIR/$file"
+  done
+  log "Modo calidad: pesos instalados."
+}
+
 install_openvino_weights() {
   if openvino_weights_installed; then
     log "Motor rápido: pesos ya instalados."
@@ -237,6 +259,7 @@ install_ai_binaries() {
   install_esrgan
   install_rife
   install_openvino_weights
+  install_calidad_weights
   report_openvino_packages
 }
 

@@ -6,8 +6,8 @@ from enhancer.options import Options, OptionsError
 def test_defaults():
     o = Options()
     assert (o.mode, o.preset, o.stabilize) == ("clean", "medium", None)
-    assert (o.scale, o.model, o.ia_mix) == (2, "rapido", 50)
-    assert o.ia_input == 60
+    assert (o.scale, o.model, o.mix) == (2, "rapido", 50)
+    assert o.input_percent == 60
     assert (o.fps, o.crf, o.dry_run) == (None, 18, False)
 
 

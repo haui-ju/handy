@@ -71,7 +71,7 @@ class Prefetch:
     def _work(self) -> None:
         try:
             if self.target.model is not None:
-                _warm_up(*self.target.model)
+                _warm_up(*self.target.model, self.options.model)
         except Exception:  # noqa: BLE001 - only a head start; the real load reports errors
             pass
         finally:
@@ -153,14 +153,14 @@ class Prefetch:
         debug.event("arranque", "espera_del_runner_s", waited)
 
 
-def _warm_up(height: int, width: int) -> None:
+def _warm_up(height: int, width: int, network: str = "rapido") -> None:
     """Compile an already built network once, filling OpenVINO's GPU cache. Never builds or
     quantizes a missing one (slow, and it cannot be cancelled)."""
     from enhancer import ai_openvino
 
-    if ai_openvino.unavailable():
+    if ai_openvino.unavailable(network):
         return
-    model = ai_openvino.model_paths(height, width)[1]
+    model = ai_openvino.model_paths(height, width, network)[1]
     if model.is_file():
         ai_openvino.OpenVinoEngine(model, height, width)
 
@@ -181,10 +181,10 @@ def plan(input_path: Path, output_root: Path, options: Options) -> Target | None
         first, info = item.stages[0].name, item.info
         analyze = bool(options.stabilize) and first in ABSORBERS
         model = None
-        if (first == "upscale" and options.ia_mix > 0
-                and upscale.engine_for(info, options)[0] == "rapido"):
+        if (first == "upscale" and options.mix > 0
+                and upscale.engine_for(info, options)[0] in upscale.STREAM_MODELS):
             shown = upscale.displayed(info)
-            width, height = stream.ai_input_size(shown.width, shown.height, options.ia_input)
+            width, height = stream.ai_input_size(shown.width, shown.height, options.input_percent)
             model = (height, width)
         if not analyze and model is None:
             return None

@@ -83,14 +83,18 @@ def build_parser(filters: FilterSet | None = None) -> argparse.ArgumentParser:
     parser.add_argument("--scale", type=_integer, help="factor de escala del modo ai: 2 (por "
                         "defecto), 3 o 4")
     parser.add_argument("--model", help="modelo del modo ai: rapido (por defecto: IA en "
-                        "streaming con OpenVINO, mucho más veloz), fast (Real-ESRGAN ncnn a "
-                        "resolución completa) o quality")
+                        "streaming con OpenVINO, mucho más veloz), calidad (igual en "
+                        "streaming, con un modelo para video real: bastante mejor y más lento), "
+                        "fast (Real-ESRGAN ncnn a resolución completa) o quality. Las fotos con "
+                        "rapido o calidad usan siempre el mejor modelo")
     parser.add_argument("--ia-mezcla", type=_integer, metavar="0-100",
-                        help="modelo rapido: cuánto pesa la IA frente al escalado normal "
-                        "(por defecto 50; menos = más natural, más = más detalle)")
+                        help="rapido, calidad y fotos: cuánto pesa la IA frente al escalado normal "
+                        "(por defecto 50 en rapido, 80 en calidad y 85 en fotos; menos = más "
+                        "natural, más = más detalle)")
     parser.add_argument("--ia-entrada", type=_integer, metavar="50-100",
-                        help="modelo rapido: porcentaje de la resolución de entrada que ve la IA "
-                        "(por defecto 50; más = más detalle y más lento)")
+                        help="rapido y calidad: %% de la resolución de entrada que ve la IA "
+                        "(por defecto 60 en rapido y 100 en "
+                        "calidad; más = más detalle y más lento)")
     parser.add_argument("--fps", type=_integer, help="opcional y costoso: "
                         "interpola cuadros hasta N fps, p. ej. 60 (movimiento más fluido; suma "
                         "varios minutos, míralo con --dry-run)")
