@@ -1,0 +1,11 @@
+x265_fast_crf20|30||-c:v libx265 -preset fast -crf 20 -pix_fmt yuv420p10le -tag:v hvc1 -x265-params log-level=error
+x265_veryfast_crf20|30||-c:v libx265 -preset veryfast -crf 20 -pix_fmt yuv420p10le -tag:v hvc1 -x265-params log-level=error
+x265_ultrafast_crf20|30||-c:v libx265 -preset ultrafast -crf 20 -pix_fmt yuv420p10le -tag:v hvc1 -x265-params log-level=error
+x264_veryfast_crf17|30||-c:v libx264 -preset veryfast -crf 17 -pix_fmt yuv420p10le
+x264_faster_crf17|30||-c:v libx264 -preset faster -crf 17 -pix_fmt yuv420p10le
+hevcva_cqp22_cl4|30|-vaapi_device /dev/dri/renderD128|-vf format=p010le,hwupload -c:v hevc_vaapi -profile:v main10 -rc_mode CQP -qp 22 -tag:v hvc1
+hevcva_cqp22_cl1|30|-vaapi_device /dev/dri/renderD128|-vf format=p010le,hwupload -c:v hevc_vaapi -profile:v main10 -rc_mode CQP -qp 22 -compression_level 1 -tag:v hvc1
+hevcva_cqp22_cl7|30|-vaapi_device /dev/dri/renderD128|-vf format=p010le,hwupload -c:v hevc_vaapi -profile:v main10 -rc_mode CQP -qp 22 -compression_level 7 -tag:v hvc1
+hevcva_icq22|30|-vaapi_device /dev/dri/renderD128|-vf format=p010le,hwupload -c:v hevc_vaapi -profile:v main10 -rc_mode ICQ -global_quality 22 -tag:v hvc1
+hevcva_vbr12M|30|-vaapi_device /dev/dri/renderD128|-vf format=p010le,hwupload -c:v hevc_vaapi -profile:v main10 -rc_mode VBR -b:v 12M -maxrate 20M -tag:v hvc1
+av1va_cqp|30|-vaapi_device /dev/dri/renderD128|-vf format=p010le,hwupload -c:v av1_vaapi -profile:v main -rc_mode CQP -qp 100 -tag:v av01

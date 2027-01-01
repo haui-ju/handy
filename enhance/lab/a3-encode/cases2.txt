@@ -1,0 +1,14 @@
+hevcva_cqp25|30|-vaapi_device /dev/dri/renderD128|-vf format=p010le,hwupload -c:v hevc_vaapi -profile:v main10 -rc_mode CQP -qp 25 -compression_level 1 -tag:v hvc1
+hevcva_cqp28|30|-vaapi_device /dev/dri/renderD128|-vf format=p010le,hwupload -c:v hevc_vaapi -profile:v main10 -rc_mode CQP -qp 28 -compression_level 1 -tag:v hvc1
+hevcva_icq18|30|-vaapi_device /dev/dri/renderD128|-vf format=p010le,hwupload -c:v hevc_vaapi -profile:v main10 -rc_mode ICQ -global_quality 18 -tag:v hvc1
+hevcva_icq26|30|-vaapi_device /dev/dri/renderD128|-vf format=p010le,hwupload -c:v hevc_vaapi -profile:v main10 -rc_mode ICQ -global_quality 26 -tag:v hvc1
+hevcva_vbr8M|30|-vaapi_device /dev/dri/renderD128|-vf format=p010le,hwupload -c:v hevc_vaapi -profile:v main10 -rc_mode VBR -b:v 8M -maxrate 14M -tag:v hvc1
+av1va_cqp140|30|-vaapi_device /dev/dri/renderD128|-vf format=p010le,hwupload -c:v av1_vaapi -profile:v main -rc_mode CQP -qp 140 -tag:v av01
+av1va_cqp170|30|-vaapi_device /dev/dri/renderD128|-vf format=p010le,hwupload -c:v av1_vaapi -profile:v main -rc_mode CQP -qp 170 -tag:v av01
+av1va_icq|30|-vaapi_device /dev/dri/renderD128|-vf format=p010le,hwupload -c:v av1_vaapi -rc_mode ICQ -global_quality 100 -tag:v av01
+hevcqsv_vs_gq22|30|-init_hw_device qsv=hw -filter_hw_device hw|-vf format=p010le,hwupload=extra_hw_frames=64 -c:v hevc_qsv -profile:v main10 -preset veryslow -global_quality 22 -tag:v hvc1
+hevcqsv_vs_gq22_la|30|-init_hw_device qsv=hw -filter_hw_device hw|-vf format=p010le,hwupload=extra_hw_frames=64 -c:v hevc_qsv -profile:v main10 -preset veryslow -global_quality 22 -look_ahead 1 -tag:v hvc1
+hevcqsv_med_gq22|30|-init_hw_device qsv=hw -filter_hw_device hw|-vf format=p010le,hwupload=extra_hw_frames=64 -c:v hevc_qsv -profile:v main10 -preset medium -global_quality 22 -tag:v hvc1
+hevcqsv_vf_gq22|30|-init_hw_device qsv=hw -filter_hw_device hw|-vf format=p010le,hwupload=extra_hw_frames=64 -c:v hevc_qsv -profile:v main10 -preset veryfast -global_quality 22 -tag:v hvc1
+av1qsv_vs_gq|30|-init_hw_device qsv=hw -filter_hw_device hw|-vf format=p010le,hwupload=extra_hw_frames=64 -c:v av1_qsv -profile:v main -preset veryslow -global_quality 24 -tag:v av01
+av1qsv_med_gq|30|-init_hw_device qsv=hw -filter_hw_device hw|-vf format=p010le,hwupload=extra_hw_frames=64 -c:v av1_qsv -profile:v main -preset medium -global_quality 24 -tag:v av01

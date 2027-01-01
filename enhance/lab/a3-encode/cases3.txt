@@ -1,0 +1,10 @@
+av1va_gq120|30|-vaapi_device /dev/dri/renderD128|-vf format=p010le,hwupload -c:v av1_vaapi -profile:v main -rc_mode CQP -global_quality 120 -tag:v av01
+av1va_gq160|30|-vaapi_device /dev/dri/renderD128|-vf format=p010le,hwupload -c:v av1_vaapi -profile:v main -rc_mode CQP -global_quality 160 -tag:v av01
+av1va_vbr6M|30|-vaapi_device /dev/dri/renderD128|-vf format=p010le,hwupload -c:v av1_vaapi -profile:v main -rc_mode VBR -b:v 6M -maxrate 12M -tag:v av01
+hevcva_cqp23|30|-vaapi_device /dev/dri/renderD128|-vf format=p010le,hwupload -c:v hevc_vaapi -profile:v main10 -rc_mode CQP -qp 23 -compression_level 1 -tag:v hvc1
+hevcva_cqp22_bf|30|-vaapi_device /dev/dri/renderD128|-vf format=p010le,hwupload -c:v hevc_vaapi -profile:v main10 -rc_mode CQP -qp 22 -compression_level 1 -b_depth 2 -bf 2 -tag:v hvc1
+x265_medium_crf18|60||-c:v libx265 -preset medium -crf 18 -pix_fmt yuv420p10le -tag:v hvc1 -x265-params log-level=error
+x265_veryfast_crf20|60||-c:v libx265 -preset veryfast -crf 20 -pix_fmt yuv420p10le -tag:v hvc1 -x265-params log-level=error
+hevcva_cqp22_cl1|60|-vaapi_device /dev/dri/renderD128|-vf format=p010le,hwupload -c:v hevc_vaapi -profile:v main10 -rc_mode CQP -qp 22 -compression_level 1 -tag:v hvc1
+hevcva_cqp24_cl1|60|-vaapi_device /dev/dri/renderD128|-vf format=p010le,hwupload -c:v hevc_vaapi -profile:v main10 -rc_mode CQP -qp 24 -compression_level 1 -tag:v hvc1
+hevcva_icq22|60|-vaapi_device /dev/dri/renderD128|-vf format=p010le,hwupload -c:v hevc_vaapi -profile:v main10 -rc_mode ICQ -global_quality 22 -tag:v hvc1
