@@ -81,6 +81,11 @@ DENOISE_STRONG = 25                    # filter noise reduction (0..100) that ma
 AI_STABLE_ENV = "ENHANCE_AI_STABLE"    # experiments: filter on the AI output ("none" = off)
 AI_STABLE_FRAMES = 5
 AI_STABLE_THRESHOLDS = (0.025, 0.08)   # A, B: about 6 and 20 levels of 255
+# Detail transfer: the source's fine texture added back on top of the blend (drops, mist, skin,
+# cloth): `source - gaussian(source)` at source size, soft-limited so edges get no halos.
+DETAIL_ENV = "ENHANCE_DETAIL"          # experiments: amount 0..1 (0 = off)
+DETAIL_SIGMA = 1.0                     # source pixels
+DETAIL_LIMIT = 9                       # levels of 255
 SEEK_MARGIN = 0.25
 STEP_STREAM = "escalar con IA"
 STEP_LOAD = "cargando modelo IA"
@@ -88,6 +93,20 @@ PARTS_DIR = "stream"
 STDERR_KEEP = 40                  # lines of ffmpeg stderr kept for the error message
 JOIN_SECONDS = 10.0
 ABORT = object()
+
+
+@dataclass(frozen=True)
+class Recipe:
+    """How much a streaming model polishes around the network."""
+
+    pre_denoise: bool = True                                    # temporal denoise before the AI
+    ai_thresholds: tuple[float, float] = AI_STABLE_THRESHOLDS   # stabilizer of the AI output
+    detail: float = 0.0                                         # source texture added back
+
+
+# `calidad` is for real footage: denoising and a strong stabilizer turned water, mist and skin
+# into smooth plastic.
+RECIPES = {"rapido": Recipe(), "calidad": Recipe(False, (0.012, 0.035), 0.8)}
 
 
 class StreamError(Exception):
@@ -135,6 +154,7 @@ class Geometry:
     out: tuple[int, int]
     mix: int                        # AI weight, 0..100
     sharpen: str = "cas=0.35"       # filter after the blend
+    recipe: Recipe = Recipe()
 
     @property
     def source_bytes(self) -> int:
@@ -160,13 +180,13 @@ def ai_input_size(width: int, height: int, percent: int = 50) -> tuple[int, int]
 
 def geometry(width: int, height: int, out: tuple[int, int], mix: int,
              ai_scale: int = 4, ai_percent: int = 50,
-             sharpen: str = SHARPEN) -> Geometry:
+             sharpen: str = SHARPEN, recipe: Recipe = Recipe()) -> Geometry:
     """Pipe sizes for a (displayed) source of width x height and a final size `out`."""
     if mix == 0:                    # no AI: the "AI" stream is the source itself
         return Geometry((width, height), (width, height), (width, height), out, mix)
     aw, ah = ai_input_size(width, height, ai_percent)
     return Geometry((width, height), (aw, ah), (aw * ai_scale, ah * ai_scale), out, mix,
-                    sharpen)
+                    sharpen, recipe)
 
 
 def pipeline_chain(steps: list[str]) -> str:
@@ -179,9 +199,9 @@ def _atadenoise(frames_used: int, first: tuple[float, float],
     return f"atadenoise={planes}:s={frames_used}"
 
 
-def pre_denoise(share: Share | None, mix: int) -> str:
-    """Light temporal denoise run before the AI; "" without AI or when the filter's own noise
-    reduction is already strong (`alta`, or `DENOISE_STRONG` points)."""
+def pre_denoise(share: Share | None, mix: int, recipe: Recipe = Recipe()) -> str:
+    """Light temporal denoise run before the AI; "" without AI, when the recipe has none or when
+    the filter's own noise reduction is already strong (`alta`, or `DENOISE_STRONG` points)."""
     if mix == 0:
         return ""
     if share is not None and share.pre:
@@ -193,15 +213,33 @@ def pre_denoise(share: Share | None, mix: int) -> str:
     chosen = os.environ.get(DENOISE_ENV)
     if chosen is not None:
         return "" if chosen == "none" else chosen
+    if not recipe.pre_denoise:
+        return ""
     return _atadenoise(DENOISE_FRAMES, DENOISE_LUMA, DENOISE_CHROMA)
 
 
-def ai_stabilizer() -> str:
+def ai_stabilizer(recipe: Recipe = Recipe()) -> str:
     """Motion-adaptive temporal average of the AI output (planar RGB), "" when turned off."""
     chosen = os.environ.get(AI_STABLE_ENV)
     if chosen is not None:
         return "" if chosen == "none" else chosen
-    return _atadenoise(AI_STABLE_FRAMES, AI_STABLE_THRESHOLDS, AI_STABLE_THRESHOLDS)
+    return _atadenoise(AI_STABLE_FRAMES, recipe.ai_thresholds, recipe.ai_thresholds)
+
+
+def detail_amount(geo: Geometry) -> float:
+    """Weight of the transferred texture; only where the source is at hand (the blend)."""
+    if not geo.blends:
+        return 0.0
+    chosen = os.environ.get(DETAIL_ENV)
+    return float(chosen) if chosen is not None else geo.recipe.detail
+
+
+def detail_branch(resize: str) -> str:
+    """[d] (the source) -> [hp]: its soft-limited fine detail around mid gray, at output size."""
+    soft = f"128+{DETAIL_LIMIT}*tanh((val-128)/{DETAIL_LIMIT})"
+    return (f"[d]format={BLEND_FORMAT},split[d0][d1];[d1]gblur=sigma={DETAIL_SIGMA}[lp];"
+            f"[d0][lp]blend=all_mode=grainextract,lutrgb=r='{soft}':g='{soft}':b='{soft}',"
+            f"{resize}[hp]")
 
 
 def p1_command(src: Path, geo: Geometry, *, seek: float, frames: int, steps: list[str],
@@ -246,7 +284,7 @@ def pf_command(part: Path, geo: Geometry, rate: str, options: Any, *,
     lanczos = f"scale={ow}:{oh}:flags={os.environ.get(SCALER_ENV, 'lanczos')}"
     raw = ["-f", "rawvideo", "-r", rate]
     aw, ah = geo.ai_out
-    stable = ai_stabilizer() if geo.mix > 0 else ""
+    stable = ai_stabilizer(geo.recipe) if geo.mix > 0 else ""
     # applied after the resize: the output size is the smallest the AI branch ever has
     polish = pipeline_chain([f"format={BLEND_FORMAT}", stable]) if stable else ""
     if geo.blends:
@@ -256,9 +294,14 @@ def pf_command(part: Path, geo: Geometry, rate: str, options: Any, *,
                   *raw, "-pix_fmt", "rgb24", "-s", f"{aw}x{ah}", "-i", "pipe:0"]
         ai = f"{lanczos}," if (aw, ah) != (ow, oh) else ""
         # blend: all_opacity is the weight of the FIRST input, the source [fs]
-        body = (f"[0:v]{lanczos},format={BLEND_FORMAT}[fs];"
+        amount = detail_amount(geo)
+        head = "[0:v]split[s][d];[s]" if amount else "[0:v]"
+        body = (f"{head}{lanczos},format={BLEND_FORMAT}[fs];"
                 f"[1:v]{ai}{polish or f'format={BLEND_FORMAT}'}[fa];"
                 f"[fs][fa]blend=all_mode=normal:all_opacity={1 - geo.mix / 100:.4f}")
+        if amount:      # grainmerge adds (hp - mid gray), weighted by the opacity
+            body = (f"{detail_branch(lanczos)};{body}"
+                    f"[mix];[mix][hp]blend=all_mode=grainmerge:all_opacity={amount:.3f}")
     else:
         inputs = [*raw, "-pix_fmt", "rgb24", "-s", f"{aw}x{ah}", "-i", "pipe:0"]
         resize = lanczos if (aw, ah) != (ow, oh) else ""
@@ -765,11 +808,12 @@ def process(src: Path, dst: Path, info: MediaInfo, ctx: StageContext,
     parts = [part_path(ctx.workdir, c.index) for c in chunks]
     graph = graph_for(ctx)
     hardware = ffmpeg_args(graph)[0] if graph else []
-    denoise = pre_denoise(ctx.share, geo.mix)
+    denoise = pre_denoise(ctx.share, geo.mix, geo.recipe)
     if ctx.debug.enabled:
         ctx.debug.event("pulido", "ruido_previo", denoise or "omitido")
         ctx.debug.event("pulido", "estabilizar_ia",
-                        (ai_stabilizer() if geo.mix else "") or "omitido")
+                        (ai_stabilizer(geo.recipe) if geo.mix else "") or "omitido")
+        ctx.debug.event("pulido", "detalle_original", detail_amount(geo))
     (ctx.workdir / PARTS_DIR).mkdir(parents=True, exist_ok=True)
     keep_plan(ctx.workdir / PARTS_DIR, [frames.frame_span(c, fps) for c in chunks])
     finished = {c.index for c, p in zip(chunks, parts, strict=True) if is_done(p)}

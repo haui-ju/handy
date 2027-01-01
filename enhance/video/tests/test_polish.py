@@ -178,3 +178,46 @@ def test_failed_measurement_does_not_fail_the_file(tmp_path, monkeypatch):
     debug = dbg.Debug()
     flicker.record(tmp_path, tmp_path, (W, H), context(tmp_path / "w", debug=debug), True)
     assert "sin medir" in debug.last("pulido", "parpadeo")
+
+
+def test_calidad_graph_keeps_the_texture(tmp_path):
+    recipe = stream.RECIPES["calidad"]
+    options = Options(mode="ai", model="calidad")
+    geo = stream.geometry(64, 48, (128, 96), options.mix, recipe=recipe)
+    pf = " ".join(map(str, stream.pf_command(tmp_path / "p.mp4", geo, "25/1", options,
+                                             source_fd=5)))
+    assert options.mix == 60 and "all_opacity=0.4000" in pf
+    assert stream.pre_denoise(None, options.mix, recipe) == ""
+    assert stream.ai_stabilizer(recipe) in pf
+    assert recipe.ai_thresholds < stream.AI_STABLE_THRESHOLDS
+    assert "[0:v]split[s][d]" in pf and "grainextract" in pf
+    assert f"grainmerge:all_opacity={recipe.detail:.3f}" in pf
+    rapido = stream.geometry(64, 48, (128, 96), 50)
+    pf = " ".join(map(str, stream.pf_command(tmp_path / "p.mp4", rapido, "25/1",
+                                             Options(mode="ai"), source_fd=5)))
+    assert "grain" not in pf
+
+
+def _fine_energy(path: Path) -> float:
+    frames = gray(path)
+    return float(np.abs(np.diff(frames[:, 40:], axis=2)).mean())
+
+
+def test_detail_transfer_keeps_more_of_the_source_texture(renders, tmp_path, monkeypatch):
+    src = renders[0]
+    geo = stream.geometry(W, H, (W * 2, H * 2), 60, sharpen="none",
+                          recipe=stream.RECIPES["calidad"])
+
+    class Flat(FakeEngine):                             # a network that paints everything flat
+        def infer_stream(self, frames):
+            for out in super().infer_stream(frames):
+                yield np.full_like(out, 100)
+
+    values = []
+    for amount in ("0", "0.8"):
+        monkeypatch.setenv(stream.DETAIL_ENV, amount)
+        dst = tmp_path / f"{amount}.mp4"
+        stream.process(src, dst, probe(src), context(tmp_path / amount), Flat(*geo.ai_in[::-1]),
+                       geo)
+        values.append(_fine_energy(dst))
+    assert values[1] > 1.3 * values[0]

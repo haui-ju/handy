@@ -50,7 +50,7 @@ def tile_count(plan: Plan) -> int:
     return tiles.count(plan.height, plan.width, models.TILE)
 
 
-def estimate_seconds(plan: Plan, deblock: bool) -> float:
+def estimate_seconds(plan: Plan, deblock: float) -> float:
     per_tile = sum(m.seconds_per_tile for m in plan.networks)
-    per_tile += models.FBCNN.seconds_per_tile if deblock else 0.0
+    per_tile += models.FBCNN.seconds_per_tile if deblock > 0 else 0.0
     return tile_count(plan) * per_tile

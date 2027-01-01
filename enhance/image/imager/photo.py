@@ -10,6 +10,7 @@ import numpy as np
 from PIL import Image, ImageOps, UnidentifiedImageError
 
 from enhance_shared import tools
+from imager import detect
 
 try:
     from pillow_heif import register_heif_opener
@@ -39,6 +40,7 @@ class Photo:
     bits: int
     icc: bytes | None = None
     exif: bytes | None = None   # without the orientation tag
+    jpeg_quality: int | None = None     # estimated from the quantization tables
 
 
 def _open(path: Path) -> Image.Image:
@@ -107,6 +109,7 @@ def load(path: Path) -> Photo:
     """The first frame of `path`, upright, as RGB float32."""
     with _open(path) as image:
         bits = _bits(path, image)
+        quality = detect.jpeg_quality(getattr(image, "quantization", None))
         exif = image.getexif()
         orientation = exif.get(ORIENTATION, 1)
         icc = image.info.get("icc_profile") if image.mode in ("RGB", "RGBA") else None
@@ -120,7 +123,7 @@ def load(path: Path) -> Photo:
             raise PhotoError(f"no se pudo leer '{path.name}': {exc}") from exc
         if ORIENTATION in exif:
             del exif[ORIENTATION]
-        return Photo(rgb, bits, icc, exif.tobytes() if len(exif) else None)
+        return Photo(rgb, bits, icc, exif.tobytes() if len(exif) else None, quality)
 
 
 def to_uint(rgb: np.ndarray, bits: int) -> np.ndarray:

@@ -326,7 +326,7 @@ def test_calidad_streams_with_its_own_defaults(video_progressive, monkeypatch):
     options = Options(mode="ai", model="calidad")
     assert engine_for(probe(video_progressive), options) == ("calidad", None)
     assert asked == ["calidad"]
-    assert (options.input_percent, options.mix) == (100, 80)
+    assert (options.input_percent, options.mix) == (100, 60)
     assert Options(mode="ai", model="calidad", ia_mix=40).mix == 40
     assert options.fingerprint() != Options(mode="ai").fingerprint()
 

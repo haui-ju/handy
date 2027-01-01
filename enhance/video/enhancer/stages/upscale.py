@@ -258,7 +258,8 @@ class UpscaleStage:
         shown = displayed(info)
         geo = stream.geometry(shown.width, shown.height, output_size(info, 2),
                               ctx.options.mix, ai_percent=ctx.options.input_percent,
-                              sharpen=SHARPEN_BY_MODEL[model])
+                              sharpen=SHARPEN_BY_MODEL[model],
+                              recipe=stream.RECIPES[model])
         target = interpolation.target_fps(info, ctx.options)
         if target:
             interpolation.check_installed()

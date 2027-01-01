@@ -14,7 +14,8 @@ PRESETS = ("light", "medium", "strong")
 SCALES = (2, 3, 4)
 MODELS = ("rapido", "calidad", "fast", "quality")
 # (--ia-entrada, --ia-mezcla) when not given, per streaming model
-STREAM_DEFAULTS = {"rapido": (60, 50), "calidad": (100, 80)}
+STREAM_DEFAULTS = {"rapido": (60, 50), "calidad": (100, 60)}
+CALIDAD_RECIPE = 2                # bump when the polish of `calidad` changes
 IA_MIX_RANGE = (0, 100)
 IA_INPUT_RANGE = (50, 100)
 CRF_RANGE = (0, 51)
@@ -108,6 +109,8 @@ class Options:
             assert self.filter_grade is not None
             data["filter"] = [self.filter_name, fingerprint(self.filter_grade),
                               "protegido" if self.protect else "sin-proteccion"]
+        if self.mode == "ai" and self.model == "calidad":
+            data["recipe"] = CALIDAD_RECIPE
         for name in _ignored_fields(self.mode, self.model):
             del data[name]
         blob = json.dumps(data, sort_keys=True)

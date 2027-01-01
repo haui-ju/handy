@@ -1,4 +1,5 @@
-"""The winning recipe: optional de-JPEG, then the average of the upscaling networks."""
+"""The winning recipe: de-JPEG as strong as the damage, the average of the upscaling networks,
+and the fine texture of the original added back."""
 from __future__ import annotations
 
 from collections.abc import Callable
@@ -7,7 +8,7 @@ from typing import Protocol
 import numpy as np
 
 from enhance_shared.debug import NullDebug
-from imager import models, tiles
+from imager import detail, models, tiles
 from imager.plan import Plan
 from imager.resample import area_downscale
 
@@ -34,28 +35,34 @@ def _apply(rgb: np.ndarray, networks: Networks, model: models.Model, reduce: int
                          reduce=reduce, on_tile=on_tile, on_retry=on_retry)
 
 
-def enhance(rgb: np.ndarray, plan: Plan, networks: Networks, *, deblock: bool,
+def enhance(rgb: np.ndarray, plan: Plan, networks: Networks, *, deblock: float,
             say: Say = lambda message: None, debug: NullDebug | None = None) -> np.ndarray:
     """RGB float32 in, RGB float32 of `plan.out_width` x `plan.out_height` out.
 
-    No blend with the source and no sharpening: both bring back the block grid or halos."""
+    `deblock` (0..1) is the share of the FBCNN result. No blend with the whole source and no
+    sharpening: both bring back the block grid or halos. Only the source's fine detail returns,
+    taken after the de-JPEG and less of it the more the photo needed cleaning."""
     debug = debug or NullDebug()
-    if deblock:
-        rgb = _apply(rgb, networks, models.FBCNN, 1, say, debug)
-    if plan.networks:
-        total: np.ndarray | None = None
-        for model in plan.networks:
-            part = _apply(rgb, networks, model, plan.reduce, say, debug)
-            total = part if total is None else np.add(total, part, out=total)
-        assert total is not None
-        total /= len(plan.networks)
-        rgb = total
-    return area_downscale(rgb, plan.out_width, plan.out_height)
+    if deblock > 0:
+        clean = _apply(rgb, networks, models.FBCNN, 1, say, debug)
+        rgb = clean if deblock >= 1 else rgb + deblock * (clean - rgb)
+    if not plan.networks:
+        return area_downscale(rgb, plan.out_width, plan.out_height)
+    total: np.ndarray | None = None
+    for model in plan.networks:
+        part = _apply(rgb, networks, model, plan.reduce, say, debug)
+        total = part if total is None else np.add(total, part, out=total)
+    assert total is not None
+    total /= len(plan.networks)
+    result = area_downscale(total, plan.out_width, plan.out_height)
+    with debug.timer("ia", "detalle_s"):
+        return detail.transfer(result, rgb, amount=detail.AMOUNT * (1 - deblock / 2))
 
 
-def used(plan: Plan, deblock: bool) -> str:
+def used(plan: Plan, deblock: float) -> str:
     """Spanish description of the model path, for the summary and the log."""
-    parts = [models.FBCNN.label] if deblock else []
+    strength = "" if deblock >= 1 else f" al {deblock:.0%}".replace("%", " %")
+    parts = [models.FBCNN.label + strength] if deblock > 0 else []
     if plan.networks:
-        parts.append(" + ".join(m.label for m in plan.networks))
+        parts.append(" + ".join(m.label for m in plan.networks) + " + detalle original")
     return " → ".join(parts) or "sin IA"

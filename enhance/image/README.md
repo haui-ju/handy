@@ -35,8 +35,16 @@ Códigos de salida: `0` bien, `1` hubo fotos fallidas, `2` argumentos inválidos
 ## Qué hace
 
 1. Aplica la orientación EXIF.
-2. Si detecta la cuadrícula de bloques JPEG de 8 px (puntaje > 1,3) o usas `--quitar-jpeg`: FBCNN con calidad 20.
-3. Amplía con `RealESRGAN_x4plus` y `4xNomosWebPhoto_RealPLKSR` y promedia 50/50. Sin mezcla con la original y sin enfoque.
+2. Limpia los bloques JPEG (FBCNN) **en proporción al daño**. Mide la cuadrícula de 8 px y estima la calidad del JPEG por sus tablas de cuantización, y usa el peor de los dos datos:
+
+   | Medida | Sin limpieza | Limpieza completa | En medio |
+   |---|---|---|---|
+   | puntaje de cuadrícula | hasta 1,33 | desde 1,40 | proporcional |
+   | calidad JPEG estimada | 75 o más | 50 o menos | proporcional |
+
+   `--quitar-jpeg` fuerza la limpieza completa. Una foto buena (p. ej. calidad 87 y cuadrícula 1,32) no se limpia: limpiarla borraba la textura.
+3. Amplía con `RealESRGAN_x4plus` y `4xNomosWebPhoto_RealPLKSR` y promedia 50/50.
+   Después devuelve el **detalle fino del original** (70 % de su alta frecuencia en luminancia, con tope suave para no crear halos; la mitad si hubo limpieza completa), para que piedra, madera, piel o tela no queden lisas ni "pintadas". No hay mezcla con la original entera ni enfoque.
 4. Aplica el filtro, si lo pides, en RGB de 16 bits (sin pasar por YUV 4:2:0).
 
 | Entrada | Salida |

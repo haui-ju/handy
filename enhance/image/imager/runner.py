@@ -83,23 +83,32 @@ class _Report:
         self.write(message)
 
 
+def _deblock(source: photo.Photo, options: Options) -> tuple[float, str]:
+    """(FBCNN share, Spanish description of what was measured)."""
+    score = detect.blockiness(source.rgb)
+    quality = source.jpeg_quality
+    header = "" if quality is None else f" · JPEG ~{quality}"
+    weight = 1.0 if options.force_deblock else detect.deblock_weight(score, quality)
+    return weight, f"bloques {score:.2f}{header}"
+
+
 def _process(job: Job, options: Options, networks: pipeline.Networks, report: _Report,
              debug: NullDebug) -> Result:
     with debug.timer("arranque", "leer_s"):
         source = photo.load(job.src)
     height, width = source.rgb.shape[:2]
     todo = plan.make(width, height)
-    score = detect.blockiness(source.rgb)
-    deblock = options.force_deblock or score > detect.THRESHOLD
+    deblock, measured = _deblock(source, options)
     path = pipeline.used(todo, deblock)
     report.say(f"{_size(width, height)} → {_size(todo.out_width, todo.out_height)} · "
-               f"bloques {score:.2f} · {path}")
+               f"{measured} · {path}")
     if todo.note:
         report.say(f"aviso: {todo.note}")
     for key, value in (("entrada", _size(width, height)), ("bits", source.bits),
                        ("salida", _size(todo.out_width, todo.out_height))):
         debug.event("entorno", key, value)
-    debug.event("ia", "bloques", round(score, 3))
+    debug.event("ia", "medido", measured)
+    debug.event("ia", "limpieza_jpeg", deblock)
     debug.event("ia", "modelos", path)
     rgb = pipeline.enhance(source.rgb, todo, networks, deblock=deblock, say=report.say,
                            debug=debug)
@@ -212,13 +221,12 @@ def dry_run(input_path: Path, output: Path, options: Options, console: Console) 
             continue
         height, width = source.rgb.shape[:2]
         todo = plan.make(width, height)
-        score = detect.blockiness(source.rgb)
-        deblock = options.force_deblock or score > detect.THRESHOLD
+        deblock, measured = _deblock(source, options)
         seconds = plan.estimate_seconds(todo, deblock)
         total += seconds
         console.print(
             f"{job.src.name}: {_size(width, height)} → "
-            f"{_size(todo.out_width, todo.out_height)} · bloques {score:.2f} · "
+            f"{_size(todo.out_width, todo.out_height)} · {measured} · "
             f"{pipeline.used(todo, deblock)} · {plan.tile_count(todo)} tiles · "
             f"~{seconds:.0f} s → {job.dst}", highlight=False, markup=False, soft_wrap=True)
         if todo.note:

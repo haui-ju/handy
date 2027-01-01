@@ -94,7 +94,7 @@ def build_parser(filters: FilterSet | None = None) -> argparse.ArgumentParser:
                         "fast (Real-ESRGAN ncnn a resolución completa) o quality")
     parser.add_argument("--ia-mezcla", type=_integer, metavar="0-100",
                         help="rapido y calidad: cuánto pesa la IA frente al escalado normal "
-                        "(por defecto 50 en rapido y 80 en calidad; menos = más "
+                        "(por defecto 50 en rapido y 60 en calidad; menos = más "
                         "natural, más = más detalle)")
     parser.add_argument("--ia-entrada", type=_integer, metavar="50-100",
                         help="rapido y calidad: %% de la resolución de entrada que ve la IA "
