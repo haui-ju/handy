@@ -1,0 +1,41 @@
+[project]
+name = "enhance-image"
+version = "0.1.0"
+description = "Local photo quality enhancer"
+requires-python = ">=3.11"
+dependencies = [
+    "enhance-shared",
+    "numpy>=2.4.6",
+    "pillow>=11",
+    "pillow-heif>=0.18",
+    "rich>=13",
+]
+
+[dependency-groups]
+dev = ["pytest>=8", "ruff"]
+# La red de super-resolución corre en la GPU Intel con OpenVINO.
+openvino = ["openvino>=2026.1"]
+
+[tool.uv]
+# uv manages the environment and dependencies; the project is not built as a wheel.
+package = false
+default-groups = ["dev", "openvino"]
+
+[tool.uv.sources]
+enhance-shared = { workspace = true }
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-q"
+markers = ["needs_vendor: requires the models under vendor/image and the GPU (skipped otherwise)"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["imager", "enhance_shared", "tests"]

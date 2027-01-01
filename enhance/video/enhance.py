@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Entry point of enhance: delegates everything to enhancer.cli."""
 import sys
+import traceback
 
 MISSING_DEPS_EXIT = 3
 
@@ -25,6 +26,14 @@ def _guard_dependencies() -> None:
 
 if __name__ == "__main__":
     _guard_dependencies()
+    from enhance_shared.hang import leave
     from enhancer.cli import main
 
-    sys.exit(main())
+    try:
+        code = main()
+    except SystemExit as exc:               # argparse: --help and usage errors
+        code = exc.code if isinstance(exc.code, int) else 1
+    except BaseException:  # noqa: BLE001 - report it and still end the process
+        traceback.print_exc()
+        code = 1
+    leave(code or 0)

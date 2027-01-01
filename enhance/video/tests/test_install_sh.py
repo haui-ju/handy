@@ -36,6 +36,37 @@ def test_help_lists_options():
     assert "uv" in result.stdout and "ENHANCE_SKIP_UV=1" in result.stdout
 
 
+def test_image_target_touches_only_image_vendor(tmp_path):
+    copy = tmp_path / "install.sh"
+    shutil.copy(SCRIPT, copy)
+    result = subprocess.run(
+        [str(copy), "image", "--no-ai"], capture_output=True, text=True, check=False,
+        env={"PATH": "/usr/bin:/bin", "ENHANCE_SKIP_PACMAN": "1", "ENHANCE_SKIP_UV": "1"},
+    )
+    assert result.returncode == 0, result.stderr
+    assert (tmp_path / "vendor" / "image").is_dir()
+    assert not (tmp_path / "vendor" / "video").exists()
+    assert "Descargando" not in result.stdout + result.stderr
+
+
+def test_image_downloads_pinned_weights(tmp_path):
+    # A fake curl proves which file is fetched first, without touching the network.
+    copy = tmp_path / "install.sh"
+    shutil.copy(SCRIPT, copy)
+    curl = tmp_path / "bin" / "curl"
+    curl.parent.mkdir()
+    curl.write_text("#!/bin/sh\nexit 1\n")
+    curl.chmod(0o755)
+    result = subprocess.run(
+        [str(copy), "image"], capture_output=True, text=True, check=False,
+        env={"PATH": f"{curl.parent}:/usr/bin:/bin", "ENHANCE_SKIP_PACMAN": "1",
+             "ENHANCE_SKIP_UV": "1"},
+    )
+    assert result.returncode != 0
+    assert "RealESRGAN_x4plus.pth" in result.stderr
+    assert not (tmp_path / "vendor" / "video").exists()
+
+
 def test_unknown_option_fails():
     result = sh("--nope")
     assert result.returncode != 0

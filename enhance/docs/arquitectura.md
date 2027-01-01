@@ -48,11 +48,12 @@ Opciones de la v1:
 `enhance/` es un contenedor: cada herramienta vive en su carpeta y comparten `vendor/`, el
 instalador y el entorno de Python (workspace de uv con raíz en `enhance/`; un `.venv` y un
 `uv.lock`). `shared/` es el paquete `enhance-shared` (se importa como
-`enhance_shared`), instalado en modo editable.
+`enhance_shared`), instalado en modo editable; `image/` es el paquete `enhance-image` (se importa
+como `imager`).
 
 ```
 enhance/
-├── install.sh              # único: ./install.sh [video] [--luts]
+├── install.sh              # único: ./install.sh [video] [image] [--luts]
 ├── pyproject.toml          # raíz del workspace de uv (members)
 ├── uv.lock
 ├── README.md               # guía de uso en español
@@ -60,6 +61,7 @@ enhance/
 ├── openspec/, lab/
 ├── vendor/                 # ignorado por git; lo llena install.sh
 │   ├── video/              # bin/ y models/{realesrgan,rife,openvino}
+│   ├── image/              # weights/ (.pth) e ir/ (OpenVINO) de la herramienta de foto
 │   └── luts/               # películas (rawtherapee/), compartidas
 ├── shared/                 # común a las herramientas
 │   ├── pyproject.toml      # paquete enhance-shared (comando enhance-editor)
@@ -67,7 +69,7 @@ enhance/
 │   │   ├── tools.py            # localiza binarios y ejecuta procesos (cancelables)
 │   │   ├── probe.py            # ffprobe → MediaInfo
 │   │   ├── formats.py          # VIDEO_FORMATS e IMAGE_FORMATS: la única lista válida
-│   │   ├── media.py            # kind_of(path), list_media (recursivo)
+│   │   ├── media.py            # kind_of(path), list_files (un nivel) y list_media (recursivo)
 │   │   ├── debug.py            # colector de --debug
 │   │   ├── vulkan.py           # ¿ffmpeg puede abrir la GPU?
 │   │   ├── preview.py          # vistas previas y elección de filtro
@@ -78,6 +80,7 @@ enhance/
 │   ├── filtros/            # filtros YAML
 │   ├── tools/html/         # interfaz del editor
 │   └── tests/
+├── image/                  # herramienta de foto; `uv run image/enhance.py` (ver "Herramienta de imagen")
 └── video/                  # herramienta de video; desde aquí `uv run enhance.py`
     ├── enhance.py          # punto de entrada: solo llama a enhancer.cli.main()
     ├── pyproject.toml      # paquete enhance-video: dependencias, pytest y ruff
@@ -104,8 +107,34 @@ enhance/
     └── tests/
 ```
 
-Dependencias: `video` importa de `enhance_shared`; `shared` nunca importa de una
+Dependencias: `video` (y `image`) importan de `enhance_shared`; `shared` nunca importa de una
 herramienta.
+
+## Herramienta de imagen (`image/`, change `imagen`)
+
+```
+image/
+├── enhance.py          # punto de entrada → imager.cli.main()
+├── build_ir.py         # .pth → OpenVINO; solo lo ejecuta install.sh, con torch desechable
+├── imager/
+│   ├── cli.py          # argumentos, rutas, filtro, reinicio tras cuelgue de GPU
+│   ├── runner.py       # descubre fotos, procesa una a una, --log/--debug/--dry-run, resumen
+│   ├── journal.py      # <salida>/.enhance/imagen.json (continuar)
+│   ├── photo.py        # leer/escribir: EXIF, HEIC, 8/16 bits
+│   ├── plan.py         # factor, modelos y tope según el tamaño
+│   ├── detect.py       # cuadrícula de bloques JPEG
+│   ├── tiles.py        # tiles solapados y validación de cada uno
+│   ├── engine.py       # OpenVINO en la GPU, tiempo límite de 90 s
+│   ├── pipeline.py     # FBCNN → promedio x4plus + RealPLKSR
+│   ├── look.py         # filtro compartido, en RGB de 16 bits
+│   ├── previews.py     # --filtro sin nombre (usa enhance_shared.preview)
+│   ├── models.py, resample.py, options.py, doctor.py
+└── tests/
+```
+
+La receta viene de `lab/imagen/RESULTADOS.md`. `look.py` usa `grading.build_graph(..., vulkan=False)`
+y cambia el `format=yuv420p10le` final por `gbrp16le`, porque el grafo compartido está pensado para
+video.
 
 ## Dueños por change
 

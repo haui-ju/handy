@@ -7,6 +7,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 VENDOR="$ROOT/vendor"
 VIDEO_VENDOR="$VENDOR/video"   # binarios y modelos de la herramienta de video
+IMAGE_VENDOR="$VENDOR/image"   # pesos e IR de OpenVINO de la herramienta de foto
 
 # --- Versiones fijadas (cambiar URL y hash juntos) ---------------------------
 ESRGAN_URL="https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesrgan-ncnn-vulkan-20220424-ubuntu.zip"
@@ -17,6 +18,16 @@ RIFE_MODEL="rife-v4.6"
 OPENVINO_WEIGHTS_URL="https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesr-animevideov3.pth"
 OPENVINO_WEIGHTS_SHA256="b8a8376811077954d82ca3fcf476f1ac3da3e8a68a4f4d71363008000a18b75d"
 OPENVINO_DIR="$VIDEO_VENDOR/models/openvino"
+# Modelos de foto: "archivo sha256 url".
+IMAGE_WEIGHTS=(
+  "RealESRGAN_x4plus.pth 4fa0d38905f75ac06eb49a7951b426670021be3018265fd191d2125df9d682f1 https://github.com/xinntao/Real-ESRGAN/releases/download/v0.1.0/RealESRGAN_x4plus.pth"
+  "4xNomosWebPhoto_RealPLKSR.pth a9db66c9b674c6a5025b6ef3bee71a57c33b8605d8a2de0980470f89002efbbe https://github.com/Phhofm/models/releases/download/4xNomosWebPhoto_RealPLKSR/4xNomosWebPhoto_RealPLKSR.pth"
+  "fbcnn_color.pth 8b0e4ef23d59cf7ac934a342cb31a17619e4fa4a0b3374a9d78c5174312387e8 https://github.com/jiaxi-jiang/FBCNN/releases/download/v1.0/fbcnn_color.pth"
+)
+IMAGE_IRS=(RealESRGAN_x4plus-256 4xNomosWebPhoto_RealPLKSR-256 fbcnn_color_q20-256)
+# Entorno desechable para convertir los .pth a OpenVINO (la herramienta no usa torch).
+TORCH_INDEX="https://download.pytorch.org/whl/cpu"
+IR_BUILD_PACKAGES=(torch==2.8.0+cpu torchvision==0.23.0+cpu spandrel==0.4.2 openvino==2026.5.1)
 LUTS_URL="https://rawtherapee.com/shared/HaldCLUT.zip"
 LUTS_SHA256="0ffca81f30c72d7bbb85adab0ed98bbdeb0e1034cd6f5986f9f993bb66999dc2"
 LUTS_DIR="$VENDOR/luts/rawtherapee"
@@ -46,7 +57,9 @@ RIFE y los pesos del motor rápido, verificando su SHA-256.
 
 Objetivos (sin ninguno se instalan los dos):
   video       herramienta de video (video/)
-  image       herramienta de imagen (todavía no hay nada que descargar)
+  image       herramienta de imagen (image/): descarga a vendor/image/ los pesos
+              de foto (unos 390 MB) verificando su SHA-256 y, si faltan, los
+              convierte a OpenVINO (descarga torch de CPU una sola vez)
 
 Opciones:
   --no-ai     no descarga nada a vendor/ (solo dependencias de sistema)
@@ -263,6 +276,75 @@ report_openvino_packages() {
   fi
 }
 
+image_irs_installed() {
+  local stem
+  for stem in "${IMAGE_IRS[@]}"; do
+    [[ -f "$IMAGE_VENDOR/ir/$stem.xml" && -f "$IMAGE_VENDOR/ir/$stem.bin" ]] || return 1
+  done
+}
+
+download_image_weights() {
+  local entry file digest url dest
+  mkdir -p "$IMAGE_VENDOR/weights"
+  for entry in "${IMAGE_WEIGHTS[@]}"; do
+    read -r file digest url <<<"$entry"
+    dest="$IMAGE_VENDOR/weights/$file"
+    if [[ -f "$dest" && "$(sha256sum "$dest" | cut -d' ' -f1)" == "$digest" ]]; then
+      log "Imagen: $file ya está instalado."
+      continue
+    fi
+    [[ -n "$WORK_DIR" ]] || init_work_dir
+    download_verified "$url" "$digest" "$WORK_DIR/$file"
+    mv "$WORK_DIR/$file" "$dest"
+  done
+}
+
+build_image_irs() {
+  local pkg with=()
+  if image_irs_installed; then
+    log "Imagen: modelos de OpenVINO ya construidos."
+    return 0
+  fi
+  if ! command -v uv >/dev/null 2>&1; then
+    warn "Imagen: falta uv para convertir los modelos a OpenVINO; instálalo y repite ./install.sh image"
+    return 0
+  fi
+  for pkg in "${IR_BUILD_PACKAGES[@]}"; do with+=(--with "$pkg"); done
+  log "Imagen: convirtiendo los modelos a OpenVINO (solo la primera vez)..."
+  nice uv run --no-project --isolated --index "$TORCH_INDEX" --index-strategy unsafe-best-match \
+    "${with[@]}" python "$ROOT/image/build_ir.py" "$IMAGE_VENDOR/weights" "$IMAGE_VENDOR/ir" ||
+    die "no se pudieron convertir los modelos de foto. Revisa el error y repite ./install.sh image"
+}
+
+write_image_attribution() {
+  cat >"$IMAGE_VENDOR/ATRIBUCION.md" <<'ATTRIBUTION'
+# Modelos de la herramienta de imagen
+
+- RealESRGAN_x4plus: Xintao Wang y colaboradores, Real-ESRGAN. BSD-3-Clause.
+  https://github.com/xinntao/Real-ESRGAN
+- 4xNomosWebPhoto_RealPLKSR: Philip Hofmann (Phhofm). CC BY 4.0,
+  https://creativecommons.org/licenses/by/4.0/
+  https://github.com/Phhofm/models
+- FBCNN color: Jiaxi Jiang, Kai Zhang y Radu Timofte. Apache-2.0.
+  https://github.com/jiaxi-jiang/FBCNN
+
+Las versiones OpenVINO de ir/ son conversiones de esos pesos (FBCNN con la calidad fija en 20);
+los pesos no se modificaron.
+ATTRIBUTION
+}
+
+install_image_models() {
+  mkdir -p "$IMAGE_VENDOR"
+  if ((WITH_AI == 0)); then
+    log "Modelos de foto: omitidos (--no-ai)."
+    return 0
+  fi
+  download_image_weights
+  build_image_irs
+  write_image_attribution
+  report_openvino_packages
+}
+
 install_ai_binaries() {
   if ((WITH_AI == 0)); then
     log "Binarios de IA: omitidos (--no-ai)."
@@ -339,15 +421,23 @@ run_doctor() {
   fi
 }
 
+run_image_doctor() {
+  if ((WITH_AI)) && [[ -f "$ROOT/image/enhance.py" ]] && command -v uv >/dev/null 2>&1; then
+    log ""
+    (cd "$ROOT/image" && uv run enhance.py doctor) || true
+  fi
+}
+
 main() {
   parse_args "$@"
   install_system_packages
   setup_python_env
   if ((WITH_VIDEO)); then install_ai_binaries; fi
-  if ((WITH_IMAGE)); then log "Imagen: todavía no hay nada que instalar."; fi
+  if ((WITH_IMAGE)); then install_image_models; fi
   install_luts
   report_missing_after_skip
   if ((WITH_VIDEO)); then run_doctor; fi
+  if ((WITH_IMAGE)); then run_image_doctor; fi
 }
 
 main "$@"

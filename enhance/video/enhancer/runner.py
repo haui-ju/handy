@@ -15,7 +15,7 @@ from pathlib import Path
 
 from rich.console import Console
 
-from enhance_shared import tools
+from enhance_shared import hang, tools
 from enhance_shared.debug import Debug, NullDebug
 from enhance_shared.grading import Measured, Share, measure
 from enhance_shared.probe import MediaInfo, ProbeError, probe
@@ -50,6 +50,15 @@ from enhancer.ui import UI, FileMeta, FileReport, PlainLog, Summary
 
 LOG_NAME = "enhance.log"
 FAILED_NAME = "failed.md"
+RESTARTS_ENV = "ENHANCE_GPU_RESTARTS"    # restarts already done after a GPU hang
+MAX_RESTARTS = 2
+
+
+def gpu_restarts() -> int:
+    try:
+        return int(os.environ.get(RESTARTS_ENV, "0"))
+    except ValueError:
+        return MAX_RESTARTS
 REQUIRED_TOOLS = ("ffmpeg", "ffprobe")
 
 
@@ -337,6 +346,7 @@ class _Batch:
         self.reused: tuple[int, ...] = ()
         self.motion: stabilize.MotionStats | None = None
         self.resumed = False
+        self.stopped = False                  # the GPU is unusable: process no more files
         self.environment: list[str] | None = None      # computed once, only with --log
         self.debug_seed = debug_seed
         self.prefetch = prefetch
@@ -365,6 +375,8 @@ class _Batch:
                     break
                 if not self._process(item):
                     cancelled = True
+                    break
+                if self.stopped:
                     break
         finally:
             self._write_failed_md()
@@ -401,6 +413,8 @@ class _Batch:
             self._report(item, meta, "cancelled", "", started)
             self.screen.finish_file(rel, "cancelled", "")
             return False
+        except hang.DeviceHang as exc:
+            return self._hung(item, meta, log, started, exc)
         except Exception as exc:
             self._discard_part(item.job.dst)
             self._close_log(item, log, "falló", _first_line(exc))
@@ -414,6 +428,22 @@ class _Batch:
         self._close_log(item, log, "listo", "")
         self._report(item, meta, "done", "", started)
         self._finish(item, "done", "", seconds=time.monotonic() - started)
+        return True
+
+    def _hung(self, item: PlanItem, meta: FileMeta, log: RunLog | None, started: float,
+              exc: Exception) -> bool:
+        """The GPU stopped answering: ask for a fresh process (the finished segments are kept)
+        or, after `MAX_RESTARTS`, fail the file and stop: this process cannot use the GPU."""
+        self._discard_part(item.job.dst)
+        done = gpu_restarts()
+        if done < MAX_RESTARTS and not self.cancel.is_set():
+            self._close_log(item, log, "reinicio", _first_line(exc))
+            raise exc
+        detail = f"la GPU se colgó {done + 1} veces ({_first_line(exc)})"
+        self._close_log(item, log, "falló", detail)
+        self._report(item, meta, "failed", detail, started)
+        self._finish(item, "failed", detail)
+        self.stopped = True
         return True
 
     def _report(self, item: PlanItem, meta: FileMeta, status: str, detail: str,
@@ -478,6 +508,8 @@ class _Batch:
             return
         debug = self.debug = Debug(self.debug_seed)
         debug.event("entorno", "nucleos", os.cpu_count() or 1)
+        if gpu_restarts():
+            debug.event("entorno", "reinicios_por_gpu", gpu_restarts())
         debug.event("entorno", "carga_inicial", os.getloadavg()[0])
         for line in self.environment or []:
             key, _, value = line.partition(": ")

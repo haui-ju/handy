@@ -14,8 +14,8 @@ from collections.abc import Iterator
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from pathlib import Path
 
-SECTIONS = ("entorno", "tramos", "ia", "filtro", "estabilizacion", "recomendacion", "arranque",
-            "fps", "codificador")
+SECTIONS = ("entorno", "tramos", "ia", "pulido", "filtro", "estabilizacion", "recomendacion",
+            "arranque", "fps", "codificador")
 HINTS_SECTION = "sugerencias"
 UNUSED = "no se usó"
 

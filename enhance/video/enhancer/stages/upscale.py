@@ -254,7 +254,7 @@ class UpscaleStage:
     def _run_stream(self, src: Path, dst: Path, info: MediaInfo, ctx: StageContext,
                     model: str) -> None:
         """Streaming engine: decode, AI and encode in segments without PNG frames."""
-        from enhancer import interpolation, stream
+        from enhancer import flicker, interpolation, stream
         shown = displayed(info)
         geo = stream.geometry(shown.width, shown.height, output_size(info, 2),
                               ctx.options.mix, ai_percent=ctx.options.input_percent,
@@ -272,11 +272,13 @@ class UpscaleStage:
         started = time.monotonic()
         produced = stream.process(src, dst, info, ctx, engine, geo, stabilizer=stabilizer,
                                   target=target)
-        if target:          # the wall time includes RIFE: it would spoil the AI's speed
-            return
-        calibration.record(STAGE_KEY, MODELS[model].name, 2,
-                           _ai_megapixels(info, ctx.options, model), produced,
-                           time.monotonic() - started)
+        if not target:      # the wall time includes RIFE: it would spoil the AI's speed
+            calibration.record(STAGE_KEY, MODELS[model].name, 2,
+                               _ai_megapixels(info, ctx.options, model), produced,
+                               time.monotonic() - started)
+        if ctx.debug.enabled:   # after the timing: measuring must not slow the estimates
+            flicker.record(src, dst, (shown.width, shown.height), ctx,
+                           aligned=not target and stabilizer is None)
 
     def _run_video(self, src: Path, dst: Path, info: MediaInfo, ctx: StageContext,
                    spec: ModelSpec, scale: int) -> None:

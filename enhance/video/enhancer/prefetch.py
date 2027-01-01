@@ -161,9 +161,10 @@ def _warm_up(height: int, width: int, network: str = "rapido") -> None:
 
     if ai_openvino.unavailable(network):
         return
-    model = ai_openvino.model_paths(height, width, network)[1]
+    model = ai_openvino.model_paths(*ai_openvino.network_size(height, width, network), network)[1]
     if model.is_file():
-        ai_openvino.OpenVinoEngine(model, height, width)
+        ai_openvino.OpenVinoEngine(model, height, width,
+                                   layout=ai_openvino.tile_layout(height, width, network))
 
 
 def plan(input_path: Path, output_root: Path, options: Options) -> Target | None:

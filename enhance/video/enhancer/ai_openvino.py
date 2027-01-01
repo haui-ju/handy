@@ -24,7 +24,9 @@ from typing import Any
 
 import numpy as np
 
+from enhance_shared.hang import DeviceHang
 from enhance_shared.tools import VENDOR
+from enhancer import tiles
 
 MODEL_NAME = "realesr-animevideov3"
 WEIGHTS_FILE = f"{MODEL_NAME}.pth"
@@ -72,10 +74,31 @@ PRECISION_ENV = "ENHANCE_PRECISION"              # experiments: "fp16" skips INT
 MIN_SIDE = 16
 
 _cache: dict[str, str | None] = {}
+_abandoned: list[Any] = []   # requests of a hung GPU: destroying one would wait for it
 
 
 class OpenVinoError(Exception):
     """The OpenVINO engine cannot be used or failed (Spanish message)."""
+
+
+class OpenVinoHang(OpenVinoError, DeviceHang):
+    """An inference did not come back."""
+
+
+def tile_layout(height: int, width: int, model: str) -> tiles.Layout | None:
+    """`calidad` splits large frames; the other models are light enough to take them whole."""
+    return tiles.layout(height, width) if model == "calidad" else None
+
+
+def network_size(height: int, width: int, model: str) -> tuple[int, int]:
+    """(height, width) the network is built for: one tile, or the whole input."""
+    layout = tile_layout(height, width, model)
+    return (height, width) if layout is None else (layout.tile_height, layout.tile_width)
+
+
+def tile_samples(frames: np.ndarray, layout: tiles.Layout) -> np.ndarray:
+    """Calibration frames of tile size: a different tile position of each whole frame."""
+    return np.stack([layout.split(frame)[i % layout.count] for i, frame in enumerate(frames)])
 
 
 # --- Availability -------------------------------------------------------------------------
@@ -309,10 +332,13 @@ class OpenVinoEngine:
     """Asynchronous inference of the network for one input size.
 
     `infer_stream` takes uint8 frames [H, W, 3] and yields uint8 frames [4H, 4W, 3] in order,
-    keeping `REQUESTS` frames in flight so the GPU never waits for Python.
+    keeping `REQUESTS` inferences in flight so the GPU never waits for Python. With `layout`,
+    `xml` is the network of one tile and each frame takes `layout.count` inferences.
     """
 
-    def __init__(self, xml: Path, height: int, width: int, *, requests: int = REQUESTS) -> None:
+    def __init__(self, xml: Path, height: int, width: int, *, requests: int = REQUESTS,
+                 layout: tiles.Layout | None = None) -> None:
+        self.layout = layout
         self.shape = (height, width)
         self.out_shape = (height * UPSCALE, width * UPSCALE)
         self._xml, self.depth = xml, requests
@@ -338,22 +364,35 @@ class OpenVinoEngine:
                 self.generation += 1
 
     def infer_stream(self, frames: Iterable[np.ndarray]) -> Iterator[np.ndarray]:
+        layout = self.layout
+        if layout is None:
+            yield from self._infer(frames)
+            return
+        done: list[np.ndarray] = []
+        for out in self._infer(tile for frame in frames for tile in layout.split(frame)):
+            done.append(out)
+            if len(done) == layout.count:
+                yield layout.stitch(done, UPSCALE)
+                done = []
+
+    def _infer(self, frames: Iterable[np.ndarray]) -> Iterator[np.ndarray]:
         pending: deque[Any] = deque()
         compiled = self._compiled
         requests = [compiled.create_infer_request() for _ in range(self.depth)]
         for index, frame in enumerate(frames):         # own requests: streams can run together
             if len(pending) >= self.depth:
-                yield self._collect(pending.popleft())
+                yield self._collect(pending.popleft(), requests)
             request = requests[index % self.depth]
             request.start_async({0: frame.reshape(1, *frame.shape)}, share_inputs=False)
             pending.append(request)
         while pending:
-            yield self._collect(pending.popleft())
+            yield self._collect(pending.popleft(), requests)
 
     @staticmethod
-    def _collect(request: Any) -> np.ndarray:
+    def _collect(request: Any, owned: list[Any]) -> np.ndarray:
         if not request.wait_for(INFER_TIMEOUT_MS):
-            raise OpenVinoError("la GPU no respondió a una inferencia (¿se colgó?)")
+            _abandoned.append(owned)
+            raise OpenVinoHang("la GPU no respondió a una inferencia (¿se colgó?)")
         return np.array(request.get_output_tensor(0).data[0], copy=True)
 
 

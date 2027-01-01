@@ -43,6 +43,7 @@ import numpy as np
 
 from enhance_shared import tools
 from enhance_shared.grading import Graph, Share, build_share, ffmpeg_args, lut, mapping, share_scope
+from enhance_shared.hang import DeviceHang
 from enhance_shared.probe import MediaInfo
 from enhancer import calibration, encode, frames, interpolation, stabilize
 from enhancer.stages.base import FALLBACK_NOTE, Progress, StageContext
@@ -53,7 +54,7 @@ SEGMENT_TARGET_COUNT = 4          # short videos still keep `SEGMENT_WORKERS` bu
 PLAN_FILE = "plan.json"           # frame spans the finished parts belong to
 STALL_SECONDS = 120.0             # no frame written to the encoder for this long -> abort
 STALL_ENV = "ENHANCE_STALL_SECONDS"
-STALL_FLOOR = 30.0                # the adaptive limit never goes below this
+STALL_FLOOR = 90.0                # adaptive limit floor: above the engine's inference timeout
 STALL_FACTOR = 50.0               # times the slowest recent frame interval
 STALL_WARMUP = 10                 # frames measured before the limit adapts
 STALL_WINDOW = 30                 # recent intervals kept
@@ -69,6 +70,17 @@ SOURCE_QUEUE_BYTES = 256 * 1024 * 1024
 SOURCE_QUEUE_MIN, SOURCE_QUEUE_MAX = 24, 96
 PIPE_BYTES = 4 * 1024 * 1024
 BLEND_FORMAT = "gbrp"
+# Temporal polish. `atadenoise` averages a pixel with its neighbours in time only while each
+# differs less than A (and their summed differences less than B), as fractions of full range:
+# moving pixels stay as they are, so nothing leaves a trail larger than those thresholds.
+DENOISE_ENV = "ENHANCE_DENOISE"        # experiments: filter before the AI ("none" = off)
+DENOISE_FRAMES = 5
+DENOISE_LUMA = (0.012, 0.03)           # A, B: about 3 and 8 levels of 255; texture survives
+DENOISE_CHROMA = (0.02, 0.05)
+DENOISE_STRONG = 25                    # filter noise reduction (0..100) that makes ours useless
+AI_STABLE_ENV = "ENHANCE_AI_STABLE"    # experiments: filter on the AI output ("none" = off)
+AI_STABLE_FRAMES = 5
+AI_STABLE_THRESHOLDS = (0.025, 0.08)   # A, B: about 6 and 20 levels of 255
 SEEK_MARGIN = 0.25
 STEP_STREAM = "escalar con IA"
 STEP_LOAD = "cargando modelo IA"
@@ -84,6 +96,10 @@ class StreamError(Exception):
     def __init__(self, message: str, *, encoder_failed: bool = False) -> None:
         super().__init__(message)
         self.encoder_failed = encoder_failed
+
+
+class GpuHang(StreamError, DeviceHang):
+    """The GPU stopped answering: nothing else can run on it from this process."""
 
 
 class Engine(Protocol):
@@ -157,6 +173,37 @@ def pipeline_chain(steps: list[str]) -> str:
     return ",".join(s for s in steps if s)
 
 
+def _atadenoise(frames_used: int, first: tuple[float, float],
+                rest: tuple[float, float]) -> str:
+    planes = ":".join(f"{i}a={a}:{i}b={b}" for i, (a, b) in enumerate((first, rest, rest)))
+    return f"atadenoise={planes}:s={frames_used}"
+
+
+def pre_denoise(share: Share | None, mix: int) -> str:
+    """Light temporal denoise run before the AI; "" without AI or when the filter's own noise
+    reduction is already strong (`alta`, or `DENOISE_STRONG` points)."""
+    if mix == 0:
+        return ""
+    if share is not None and share.pre:
+        detail = share.grade.detalle
+        strength = mapping.noise_strength(detail)
+        strong = strength >= DENOISE_STRONG or detail.reduccion_ruido.calidad == "alta"
+        if strength and strong:
+            return ""
+    chosen = os.environ.get(DENOISE_ENV)
+    if chosen is not None:
+        return "" if chosen == "none" else chosen
+    return _atadenoise(DENOISE_FRAMES, DENOISE_LUMA, DENOISE_CHROMA)
+
+
+def ai_stabilizer() -> str:
+    """Motion-adaptive temporal average of the AI output (planar RGB), "" when turned off."""
+    chosen = os.environ.get(AI_STABLE_ENV)
+    if chosen is not None:
+        return "" if chosen == "none" else chosen
+    return _atadenoise(AI_STABLE_FRAMES, AI_STABLE_THRESHOLDS, AI_STABLE_THRESHOLDS)
+
+
 def p1_command(src: Path, geo: Geometry, *, seek: float, frames: int, steps: list[str],
                hardware: list[str], source_fd: int | None,
                framerate: str | None = None) -> list[str | Path]:
@@ -199,6 +246,9 @@ def pf_command(part: Path, geo: Geometry, rate: str, options: Any, *,
     lanczos = f"scale={ow}:{oh}:flags={os.environ.get(SCALER_ENV, 'lanczos')}"
     raw = ["-f", "rawvideo", "-r", rate]
     aw, ah = geo.ai_out
+    stable = ai_stabilizer() if geo.mix > 0 else ""
+    # applied after the resize: the output size is the smallest the AI branch ever has
+    polish = pipeline_chain([f"format={BLEND_FORMAT}", stable]) if stable else ""
     if geo.blends:
         assert source_fd is not None
         sw, sh = geo.source
@@ -206,11 +256,13 @@ def pf_command(part: Path, geo: Geometry, rate: str, options: Any, *,
                   *raw, "-pix_fmt", "rgb24", "-s", f"{aw}x{ah}", "-i", "pipe:0"]
         ai = f"{lanczos}," if (aw, ah) != (ow, oh) else ""
         # blend: all_opacity is the weight of the FIRST input, the source [fs]
-        body = (f"[0:v]{lanczos},format={BLEND_FORMAT}[fs];[1:v]{ai}format={BLEND_FORMAT}[fa];"
+        body = (f"[0:v]{lanczos},format={BLEND_FORMAT}[fs];"
+                f"[1:v]{ai}{polish or f'format={BLEND_FORMAT}'}[fa];"
                 f"[fs][fa]blend=all_mode=normal:all_opacity={1 - geo.mix / 100:.4f}")
     else:
         inputs = [*raw, "-pix_fmt", "rgb24", "-s", f"{aw}x{ah}", "-i", "pipe:0"]
-        body = f"[0:v]{lanczos}" if (aw, ah) != (ow, oh) else "[0:v]null"
+        resize = lanczos if (aw, ah) != (ow, oh) else ""
+        body = f"[0:v]{pipeline_chain([resize, polish]) or 'null'}"
     sharpen = os.environ.get(SHARPEN_ENV, geo.sharpen)
     if sharpen != "none" and geo.mix > 0:
         body = f"{body},{sharpen}"
@@ -232,6 +284,7 @@ class SegmentStats:
     notes: list[str] = field(default_factory=list)
     originals: int = 0             # source frames, when `--fps` interpolated them
     interpolate_seconds: float = 0.0
+    gpu_wait: float = 0.0           # waiting for the other segment's AI to leave the GPU
 
 
 def _tune_pipe(fd: int) -> None:
@@ -305,7 +358,11 @@ class _Segment:
     def __init__(self, p1: list[str | Path], pf: list[str | Path], geo: Geometry, engine: Engine,
                  source_fds: tuple[int, int, int, int] | None, cancel: threading.Event,
                  on_frames: Callable[[int], None], stall: float, cwd: Path | None,
-                 timed: bool = False) -> None:
+                 timed: bool = False, gpu: threading.Lock | None = None) -> None:
+        self.gpu = gpu                    # one segment's AI at a time
+        self.waiting_gpu = False          # not a stall: the other segment is making progress
+        self.in_engine = False            # the AI thread is waiting for the engine
+        self.hung = False
         self.p1_cmd, self.pf_cmd, self.geo, self.engine = p1, pf, geo, engine
         self.fds = source_fds             # (src_r, src_w, fin_r, fin_w) or None
         self.open_fds = set(source_fds or ())     # fds this object must still close
@@ -326,6 +383,9 @@ class _Segment:
         def guarded() -> None:
             try:
                 target()
+            except DeviceHang as exc:
+                self.hung = True
+                self._fail(f"{name}: {exc}")
             except Exception as exc:  # noqa: BLE001 - reported through the watchdog
                 self._fail(f"{name}: {exc}")
         thread = threading.Thread(target=guarded, name=name, daemon=True)
@@ -356,6 +416,23 @@ class _Segment:
         _put(ai_in, None, self.abort)
 
     def _infer(self, ai_in: queue.Queue, ai_out: queue.Queue) -> None:
+        """Take the GPU for the whole segment; decoding and encoding still overlap."""
+        if self.gpu is None:
+            self._relay_ai(ai_in, ai_out)
+            return
+        asked = time.monotonic()
+        self.waiting_gpu = True
+        while not self.gpu.acquire(timeout=POLL):
+            if self.abort.is_set():
+                return
+        try:
+            self.stats.gpu_wait = time.monotonic() - asked
+            self.waiting_gpu = False
+            self._relay_ai(ai_in, ai_out)
+        finally:
+            self.gpu.release()
+
+    def _relay_ai(self, ai_in: queue.Queue, ai_out: queue.Queue) -> None:
         stats = self.stats
         started = time.monotonic()
         entered: deque[float] | None = deque() if self.timed else None
@@ -363,7 +440,9 @@ class _Segment:
         def frames() -> Iterator[np.ndarray]:
             while True:
                 waited = time.monotonic()
+                self.in_engine = False
                 item = _get(ai_in, self.abort)
+                self.in_engine = True
                 stats.ai_starved += time.monotonic() - waited
                 if item is ABORT or item is None:
                     return
@@ -371,7 +450,9 @@ class _Segment:
                     entered.append(time.monotonic())
                 yield item
 
+        self.in_engine = True
         for out in self.engine.infer_stream(frames()):
+            self.in_engine = False
             handed = time.monotonic()
             if entered:                       # outputs keep the input order
                 stats.latencies_ms.append((handed - entered.popleft()) * 1000)
@@ -379,6 +460,8 @@ class _Segment:
             stats.ai_blocked += time.monotonic() - handed
             if not ok:
                 return
+            self.in_engine = True
+        self.in_engine = False
         stats.infer_seconds = time.monotonic() - started
         _put(ai_out, None, self.abort)
 
@@ -498,9 +581,12 @@ class _Segment:
                     intervals.append((now - moved) / (self.written - last))
                 last, moved = self.written, now
                 self.on_frames(self.written)
+            elif self.waiting_gpu:
+                moved = now
             else:
                 limit = stall_limit(self.stall, intervals)
                 if now - moved > limit:
+                    self.hung = self.hung or self.in_engine      # stuck inside the engine
                     self._raise(f"sin avance durante {limit:.0f} s (tubería detenida)")
             time.sleep(POLL)
         deadline = time.monotonic() + JOIN_SECONDS
@@ -531,6 +617,8 @@ class _Segment:
             tail = "\n".join(self.err_tail[name])
             if tail:
                 details.append(f"--- stderr de ffmpeg {name} ---\n{tail}")
+        if self.hung:
+            raise GpuHang("\n".join([message, *details]))
         raise StreamError("\n".join([message, *details]),
                           encoder_failed=self.culprit == "PF" and not self.err_tail["P1"])
 
@@ -561,10 +649,11 @@ class _Segment:
 def run_segment(p1: list[str | Path], pf: list[str | Path], geo: Geometry, engine: Engine,
                 fds: tuple[int, int, int, int] | None, cancel: threading.Event,
                 on_frames: Callable[[int], None], *, stall: float | None = None,
-                cwd: Path | None = None, timed: bool = False) -> SegmentStats:
+                cwd: Path | None = None, timed: bool = False,
+                gpu: threading.Lock | None = None) -> SegmentStats:
     """Run one segment's two processes and the Python relay; raises StreamError/Cancelled."""
     return _Segment(p1, pf, geo, engine, fds, cancel, on_frames,
-                    stall if stall is not None else stall_seconds(), cwd, timed).run()
+                    stall if stall is not None else stall_seconds(), cwd, timed, gpu).run()
 
 
 def make_pipes() -> tuple[int, int, int, int]:
@@ -675,6 +764,11 @@ def process(src: Path, dst: Path, info: MediaInfo, ctx: StageContext,
     parts = [part_path(ctx.workdir, c.index) for c in chunks]
     graph = graph_for(ctx)
     hardware = ffmpeg_args(graph)[0] if graph else []
+    denoise = pre_denoise(ctx.share, geo.mix)
+    if ctx.debug.enabled:
+        ctx.debug.event("pulido", "ruido_previo", denoise or "omitido")
+        ctx.debug.event("pulido", "estabilizar_ia",
+                        (ai_stabilizer() if geo.mix else "") or "omitido")
     (ctx.workdir / PARTS_DIR).mkdir(parents=True, exist_ok=True)
     keep_plan(ctx.workdir / PARTS_DIR, [frames.frame_span(c, fps) for c in chunks])
     finished = {c.index for c, p in zip(chunks, parts, strict=True) if is_done(p)}
@@ -690,9 +784,11 @@ def process(src: Path, dst: Path, info: MediaInfo, ctx: StageContext,
     if target:
         first, last_count = frames.frame_span(chunks[-1], fps)
         source = interpolation.Source(
-            src, fps, target, first + last_count, (graph.chain,) if graph else (),
+            src, fps, target, first + last_count,
+            tuple(s for s in (denoise, graph.chain if graph else "") if s),
             tuple(hardware), stabilizer)
-    gpu_lock = threading.Lock()
+    gpu_lock = threading.Lock()          # the AI of one segment (or RIFE) at a time
+    gpu = None if isinstance(engine, IdentityEngine) else gpu_lock
     live = {c.index: 0 for c in chunks}
     failed = threading.Event()
     gate = _Either(ctx.cancel, failed)
@@ -700,13 +796,22 @@ def process(src: Path, dst: Path, info: MediaInfo, ctx: StageContext,
     produced, interpolated, interpolate_seconds = 0, 0, 0.0
 
     def work(chunk: Any, part: Path) -> SegmentStats:
+        if gate.is_set():
+            raise tools.Cancelled()
+        try:
+            return run(chunk, part)
+        except BaseException:
+            failed.set()                # at once: a queued segment must not start on a hung GPU
+            raise
+
+    def run(chunk: Any, part: Path) -> SegmentStats:
         def on_frames(done: int) -> None:
             # with --fps, interpolating is the first half of a segment and the AI the second
             live[chunk.index] = (counts[chunk.index] + done) // 2 if source else done
 
         if source is None:
             return _segment(src, chunk, part, info, ctx, engine, geo, graph, hardware,
-                            stabilizer, stall, gate, on_frames)
+                            stabilizer, stall, gate, on_frames, denoise, gpu)
 
         def interpolating(fraction: float) -> None:
             live[chunk.index] = int(counts[chunk.index] * fraction) // 2
@@ -765,7 +870,8 @@ def process(src: Path, dst: Path, info: MediaInfo, ctx: StageContext,
     if ctx.cancel.is_set():
         raise tools.Cancelled()
     if errors:
-        raise next((e for e in errors if not isinstance(e, tools.Cancelled)), errors[0])
+        real = [e for e in errors if not isinstance(e, tools.Cancelled)] or errors
+        raise next((e for e in real if isinstance(e, DeviceHang)), real[0])
     if ctx.debug.enabled and pending:
         wall = time.monotonic() - pool_started
         ctx.debug.event("tramos", "pared_s", wall)
@@ -815,12 +921,14 @@ def _interpolated_segment(source: interpolation.Source, chunk: Any, part: Path,
         made = interpolation.segment(
             source, chunk, work, ctx, lambda: _turn(gpu_lock, cancel), cancel,
             stall if stall is not None else stall_seconds(), interpolating)
-        turn = (_turn(gpu_lock, cancel) if interpolation.method() == interpolation.RIFE
-                else nullcontext())
+        rife = interpolation.method() == interpolation.RIFE
+        turn = _turn(gpu_lock, cancel) if rife else nullcontext()
+        # RIFE's turn already holds the GPU for this segment; otherwise only its AI takes it
+        gpu = None if rife or isinstance(engine, IdentityEngine) else gpu_lock
         with turn:
             stats = _attempt(made.pattern, tmp, geo, engine, ctx, rate, 0.0, made.frames, [],
                              [], None, on_frames, stall, cancel, chunk.index + 1,
-                             framerate=rate)
+                             framerate=rate, gpu=gpu)
     finally:
         shutil.rmtree(work, ignore_errors=True)
     tmp.replace(part)
@@ -854,7 +962,8 @@ def _record_segment(ctx: StageContext, index: int, stats: SegmentStats, ai: bool
     active = max(0.0, stats.infer_seconds - stats.ai_starved - stats.ai_blocked)
     for key, value in (("hilo_s", stats.infer_seconds), ("activa_s", active),
                        ("espera_decodificar_s", stats.ai_starved),
-                       ("espera_codificar_s", stats.ai_blocked)):
+                       ("espera_codificar_s", stats.ai_blocked),
+                       ("espera_gpu_s", stats.gpu_wait)):
         debug.samples("ia", key, value)
     if stats.infer_seconds:
         debug.samples("ia", "cuadros_por_s", stats.frames / stats.infer_seconds)
@@ -865,7 +974,8 @@ def _record_segment(ctx: StageContext, index: int, stats: SegmentStats, ai: bool
 def _segment(src: Path, chunk: Any, part: Path, info: MediaInfo, ctx: StageContext,
              engine: Engine, geo: Geometry, graph: Graph | None, hardware: list[str],
              stabilizer: Any, stall: float | None, cancel: Any,
-             on_frames: Callable[[int], None]) -> SegmentStats:
+             on_frames: Callable[[int], None], denoise: str = "",
+             gpu: threading.Lock | None = None) -> SegmentStats:
     fps = info.fps or 1.0
     first, count = frames.frame_span(chunk, fps)
     rate = frames.rate(fps)
@@ -880,6 +990,8 @@ def _segment(src: Path, chunk: Any, part: Path, info: MediaInfo, ctx: StageConte
                                             stabilizer.zoom).replace("interpol=bicubic",
                                                                      "interpol=bilinear"))
         decode_first, wanted = plan.decode_first, plan.count
+    if denoise:                                 # before the look: never smooths added grain
+        steps.append(denoise)
     if graph:
         steps.append(graph.chain)
     seek = max(0.0, (decode_first - SEEK_MARGIN) / fps)
@@ -887,7 +999,7 @@ def _segment(src: Path, chunk: Any, part: Path, info: MediaInfo, ctx: StageConte
         stale.unlink(missing_ok=True)
     tmp = part.with_name(f"{part.stem}.part{part.suffix}")
     stats = _attempt(src, tmp, geo, engine, ctx, rate, seek, wanted, steps, hardware, cwd,
-                     on_frames, stall, cancel, chunk.index + 1)
+                     on_frames, stall, cancel, chunk.index + 1, gpu=gpu)
     tmp.replace(part)
     part.with_suffix(".done").touch()
     if cwd:
@@ -898,9 +1010,11 @@ def _segment(src: Path, chunk: Any, part: Path, info: MediaInfo, ctx: StageConte
 def _attempt(src: Path, tmp: Path, geo: Geometry, engine: Engine, ctx: StageContext, rate: str,
              seek: float, wanted: int, steps: list[str], hardware: list[str], cwd: Path | None,
              report: Callable[[int], None], stall: float | None, cancel: Any,
-             index: int = 0, framerate: str | None = None) -> SegmentStats:
+             index: int = 0, framerate: str | None = None,
+             gpu: threading.Lock | None = None) -> SegmentStats:
     """Run one segment. A broken hardware encoder is repeated on the CPU, and any other failure
-    is retried once after the AI engine recovers (a GPU abort is usually a one-off)."""
+    is retried once after the AI engine recovers (a GPU abort is usually a one-off). A hang
+    is not retried here: only a fresh process gets out of it."""
     retried = fell_back = False
     while True:
         was_hw = encode.backend(ctx.options) == "hw"
@@ -912,10 +1026,13 @@ def _attempt(src: Path, tmp: Path, geo: Geometry, engine: Engine, ctx: StageCont
         try:
             started = time.monotonic()
             stats = run_segment(p1, pf, geo, engine, fds, cancel, report, stall=stall,
-                                cwd=cwd, timed=ctx.debug.enabled)
+                                cwd=cwd, timed=ctx.debug.enabled, gpu=gpu)
             ctx.trace.command([str(c) for c in p1], stats.seconds, 0, "")
             ctx.trace.command([str(c) for c in pf], time.monotonic() - started, 0, "")
             return stats
+        except GpuHang as exc:
+            ctx.trace.command([str(c) for c in pf], 0.0, 1, str(exc))
+            raise
         except StreamError as exc:
             ctx.trace.command([str(c) for c in pf], 0.0, 1, str(exc))
             if exc.encoder_failed and was_hw and not fell_back:
@@ -966,8 +1083,13 @@ def open_engine(src: Path, info: MediaInfo, ctx: StageContext, geo: Geometry,
         finally:
             raw.unlink(missing_ok=True)
 
-    xml, precision = ov.ensure_model(height, width, calibrate, model)
+    layout = ov.tile_layout(height, width, model)
+    samples = calibrate if layout is None else lambda: ov.tile_samples(calibrate(), layout)
+    xml, precision = ov.ensure_model(*ov.network_size(height, width, model), samples, model)
     if precision == "fp16":
         ctx.report(Progress(STEP_LOAD, None, note="Modelo en FP16 (más lento): falta NNCF o falló "
                             "la cuantización INT8"))
-    return ov.OpenVinoEngine(xml, height, width)
+    if layout and ctx.debug.enabled:
+        ctx.debug.event("ia", "mosaico", f"{layout.count} tiles de {layout.tile_width}x"
+                        f"{layout.tile_height}")
+    return ov.OpenVinoEngine(xml, height, width, layout=layout)

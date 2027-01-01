@@ -7,14 +7,24 @@ Mejora videos (y fotos, en modo `ai`) en tu máquina: sin nube y sin GPU NVIDIA.
 ```
 enhance/
 ├── video/      herramienta de video (enhance.py, enhancer/, tests/)
+├── image/      herramienta de foto (enhance.py, imager/, tests/)
 ├── shared/     paquete común: filtros/ (YAML), editor (tools/html/), vistas previas y utilidades
-├── vendor/     video/ (binarios y modelos), luts/ (compartidos)
+├── vendor/     video/ (binarios y modelos), image/ (modelos de foto), luts/ (compartidos)
 ├── install.sh  instalador único
 ├── docs/, openspec/, lab/
 └── pyproject.toml, uv.lock   workspace de uv (un solo .venv)
 ```
 
 **Los comandos `uv run ...` se ejecutan desde `enhance/video/`** (`cd enhance/video`); `install.sh`, desde `enhance/`. No uses `uv sync` a secas en `enhance/`: desinstala OpenVINO del entorno; usa `./install.sh`.
+
+## Fotos
+
+```bash
+./install.sh image                                          # una vez, desde enhance/
+uv run image/enhance.py <entrada> <salida> [--filtro X]     # resultado en <salida>/enhanced/<nombre>.png
+```
+
+Máxima calidad (x4 hasta 2,5 MP, x2 por encima, lado largo hasta 7680 px; 1 a 3 min por foto), con los mismos filtros que el video. Opciones y detalles en [image/README.md](image/README.md). El resto de esta guía trata del video.
 
 ## Uso
 
@@ -104,7 +114,7 @@ Desde `enhance/`:
 
 ```bash
 ./install.sh                 # dependencias, entorno .venv y binarios de IA en vendor/ (repetible)
-./install.sh video           # solo la herramienta de video
+./install.sh video           # solo la herramienta de video (`image`: solo la de imagen)
 ./install.sh --luts          # además los LUT de película (~400 MB, CC BY-SA 4.0)
 ./install.sh --no-ai         # sin binarios de IA
 ./install.sh --no-rife       # sin RIFE (~430 MB); Real-ESRGAN sí
@@ -215,6 +225,8 @@ Extraer todos los cuadros de un video largo llenaría el disco: 40 s a 30 fps so
 ### Motor rápido (`--model rapido`, por defecto en `ai`)
 
 Un video de 56 s (592x1280, 1684 cuadros) con `--filtro invierno --estabilizar suave` tarda unos 2,5 a 4 min, en vez de ~34 min con `fast`. Cómo: no escribe PNG. Un ffmpeg de CPU decodifica, estabiliza y aplica el filtro; Python pasa a la GPU (OpenVINO, INT8) el 60 % de la resolución (`--ia-entrada`), la red `realesr-animevideov3` la agranda x4 y un segundo ffmpeg la mezcla (50 % por defecto, `--ia-mezcla`) con el original escalado x2 con lanczos (así no queda aspecto de cera) aplica un realce suave (`cas`) y codifica con la GPU. Trabaja en tramos de 15 s (dos a la vez) que se unen al final: Ctrl+C conserva los terminados. Un perro guardián aborta con un error claro si una tubería se detiene. La primera vez con un tamaño nuevo construye y cuantiza la red (~40 s, queda en `vendor/models/openvino/`). `./install.sh` instala OpenVINO, NNCF y los pesos oficiales.
+
+Para que haya menos "hervor" de compresión y parpadeo, antes de la IA se aplica una reducción de ruido temporal suave (`atadenoise`; se omite si el filtro ya limpia fuerte: `alta` o 25 puntos o más) y a la salida de la IA un promedio temporal que solo actúa en los píxeles que casi no cambian, así que lo que se mueve no deja estela. Con `--debug`, la sección `[pulido]` da el parpadeo en zonas quietas de la entrada y de la salida (niveles sobre 255; comparable entre corridas del mismo video y filtro). Para comparar sin el pulido: `ENHANCE_DENOISE=none ENHANCE_AI_STABLE=none`.
 
 ### Modo calidad (`--model calidad`) y fotos
 

@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from enhance_shared.formats import IMAGE_FORMATS, VIDEO_FORMATS
-from enhance_shared.media import kind_of, list_media
+from enhance_shared.media import kind_of, list_files, list_media
 
 
 @pytest.mark.parametrize("formats", [VIDEO_FORMATS, IMAGE_FORMATS])
@@ -36,3 +36,13 @@ def test_list_media_skips_hidden_and_output(tmp_path):
     found = list_media(tmp_path, tmp_path / "out")
     assert [(p.relative_to(tmp_path).as_posix(), kind) for p, kind in found] == [
         ("a.jpg", "image"), ("b.mp4", "video"), ("sub/d.png", "image")]
+
+
+def test_list_files_reads_one_level_of_the_given_formats(tmp_path):
+    for name in ("b.PNG", "a.jpg", "clip.mp4", ".oculta.jpg", "sub/c.jpg", "d.jpg/e.jpg"):
+        path = tmp_path / name
+        path.parent.mkdir(exist_ok=True)
+        path.touch()
+    assert [p.name for p in list_files(tmp_path, IMAGE_FORMATS)] == ["a.jpg", "b.PNG"]
+    assert list_files(tmp_path / "clip.mp4", IMAGE_FORMATS) == []
+    assert list_files(tmp_path / "clip.mp4", VIDEO_FORMATS) == [tmp_path / "clip.mp4"]

@@ -4,22 +4,24 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import importlib
+import os
 import sys
 import threading
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 from rich.console import Console
 
-from enhance_shared import preview, tools
+from enhance_shared import hang, preview, tools
 from enhance_shared.debug import Debug, NullDebug
 from enhance_shared.grading import DEFAULT_LUT_DIRS, FILTERS_DIR, FilterSet, Grade, load_filters
 from enhancer import encode, prefetch, stabilize
 from enhancer.options import Options, OptionsError
-from enhancer.runner import run_batch
+from enhancer.runner import RESTARTS_ENV, gpu_restarts, run_batch
 
 EXIT_OK, EXIT_FAILURES, EXIT_USAGE, EXIT_MISSING, EXIT_CANCELLED = 0, 1, 2, 3, 130
+ENTRY = Path(__file__).resolve().parent.parent / "enhance.py"
 ASK = "\0ask"      # value of a bare `--filtro`: generate previews and ask
 
 DESCRIPTION = """\
@@ -124,7 +126,14 @@ def _load_filters() -> FilterSet:
     return load_filters(FILTERS_DIR, DEFAULT_LUT_DIRS)
 
 
-def main(argv: Sequence[str] | None = None) -> int:
+def _restart(args: list[str]) -> None:
+    """Start over in a fresh process: the only safe way out of a hung GPU request."""
+    os.environ[RESTARTS_ENV] = str(gpu_restarts() + 1)
+    hang.restart_process(ENTRY, args)
+
+
+def main(argv: Sequence[str] | None = None, *,
+         restart: Callable[[list[str]], None] = _restart) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     console = Console()
     if args[:1] == ["doctor"]:
@@ -149,7 +158,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     except (tools.ToolMissing, tools.ToolFailed) as exc:
         console.print(f"[red]Error:[/red] {exc}")
         return EXIT_MISSING
-    return _run(parsed, options, console)
+    try:
+        return _run(parsed, options, console)
+    except hang.DeviceHang as exc:
+        hang.arm_watchdog()                  # if even the restart gets stuck, the process ends
+        console.print(f"Aviso: {str(exc).splitlines()[0]}. Reiniciando para continuar desde "
+                      "el último tramo terminado...", highlight=False, markup=False)
+        restart(hang.restart_args(args, options.filter_name))
+        return EXIT_FAILURES
 
 
 class FilterError(ValueError):
